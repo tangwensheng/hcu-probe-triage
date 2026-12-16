@@ -1,0 +1,34 @@
+# 原始张量与路由核查
+
+## 选择同一对文件
+
+从 compare CSV 的 Data_name 找到两端 dump_tensor_data 下的对应文件。核对来源、模型权重、实际输入、step、microbatch、并行坐标、调用序号、重计算阶段、方向、布局和 token 顺序。只处理可信的单一稠密实数或布尔张量。用支持 weights_only=True 的 PyTorch 在 CPU 上运行，浮点中间量会转成 FP64，大张量先检查主机内存。脚本补充已有 compare，按需检查少数边界。
+
+在项目根目录执行，先把 H 和 N 指向同一次对照中各自的 dump_tensor_data 目录，按实际文件名修改 M。安装版也可把 S 指向 Skill 的 scripts 目录。
+
+```bash
+S=scripts
+M=Module.0.module.module.language_model.decoder.layers.7.inner_layer.mlp.router.TopKRouter.forward.0
+python "$S/check_tensor.py" "$H/$M.input.0.pt" "$N/$M.input.0.pt"
+python "$S/check_tensor.py" "$H/$M.output.0.pt" "$N/$M.output.0.pt"
+python "$S/check_tensor.py" "$H/$M.output.1.pt" "$N/$M.output.1.pt" --router-top-k 8
+```
+
+- 第一份是待测，第二份是标杆。记录哈希。bitwise_equal 对比同 dtype 的逻辑连续字节，unequal 计算数值不等元素。非有限值先处理溢出。整数仅看一致性。浮点看最大绝对差、标杆非零位置最大相对差、标杆为零的差异数、欧氏距离、余弦和最大差元素的展平下标。零范数时余弦为空。返回 0 表示计算完成，不能作为精度通过判据。
+- 只有确认布尔二维矩阵的行是有效 token、列是同序全局专家时才解释为路由。changed_tokens 是至少换过一个专家的行数。assignment_overlap 是交集总数除以行数乘 K 的积，不衡量专家次序。examples 给出双方独有的专家列。若有 padding、丢弃或无效行，先核对两端有效掩码并对齐有效行，禁止直接把全表行数解读为真实 token 数。任一行不满足 K 时保留观测、返回 2 并省略固定 K 重合率。形状或 dtype 不同直接停止。
+- 若输入已经偏离，检查上游首次变化，保留同输入复现实验。共同命中的专家概率差和换专家造成的零值差应分开解释。没有原始数据时不能从总体欧氏距离推出具体 token 或专家编号。
+
+## 从源码选择开关
+
+在每台训练机用实际导入的 Megatron-LM 路径运行。以下是本机只读样例。
+
+```bash
+LM=Megatron-bridge-das/3rdparty/Megatron-Bridge/3rdparty/Megatron-LM
+python "$S/trace_router.py" "$LM/megatron/core/transformer/moe"
+```
+
+脚本使用 Python 3.9+ 标准库静态解析。核对文件哈希、router_sites 和 fused_returns。只有 TopKRouter.routing 直接传递开关且工具函数存在对应融合返回分支时才列候选。别名、动态补丁和其他实现需手查。manual_review 返回 2。静态命中仍需检查运行时导入路径、实际配置、路由类型、TE 版本、是否启用辅助 loss 和容量限制。其他模型依次查模块 forward、实际函数调用、条件分支、配置定义和运行覆盖，不照搬这个开关。
+
+1. 固定 NV 标杆。HCU 用同一初态分别跑 A 原配置、B 仅关闭 model.moe_router_fusion、A 恢复原值。仅当原配置启用、入口接受覆盖并且运行配置确认生效时执行。各组重复，记录插件关闭与开启无扰动的波动范围。
+2. 核验相同 logits、expert_bias、mask、K、分组、打分、精度及 replay 状态。在同一平台对同一份输入分别执行融合和普通实现，先比丢弃前 routing_map 和概率，再比实际派发、辅助 loss 和梯度。存在并列分数时检查 K 与 K+1 边界及选取规则。
+3. 若只有 loss 恢复，保留路径级结论。主路由输出一致时单查辅助分支、容量裁剪和反向。若前向已不同，保留首个变化行及其选中专家供独立复现。用原配置恢复异常、修复后通过同输入回归来验证判断。

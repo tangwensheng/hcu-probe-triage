@@ -1,0 +1,4 @@
+interface:
+  display_name: "训练精度递进排查"
+  short_description: "分析 NV 与 HCU 训练差异，管理双端采集、逐层定位和单变量回归"
+  default_prompt: "用 $hcu-probe-triage 分析本次训练日志和 compare 文件，找出可疑模块并给出下一轮最小验证方案。"

@@ -1,0 +1,75 @@
+{
+  "seconds": 1800,
+  "hcu": {
+    "host": "hcu-example",
+    "container": "train_hcu",
+    "cwd": "/replace/bridge/examples_hcu/glm53_flash",
+    "base": "/replace/runs",
+    "devices": "0,1,2,3,4,5,6,7",
+    "env": {
+      "BRIDGE_ROOT": "/replace/bridge",
+      "LOCAL_HF_PATH": "/replace/GLM-5.3-Flash",
+      "DATA_PATH": "/replace/wikitext103",
+      "GPUS": "8",
+      "EP": "8",
+      "GLOBAL_BATCH_SIZE": "8",
+      "MICRO_BATCH_SIZE": "1",
+      "SEQ_LENGTH": "128",
+      "TRAIN_ITERS": "100"
+    },
+    "argv": [
+      "bash",
+      "./train_glm53_flash_pretrain.sh",
+      "glm53_flash_pretrain_16gpu_bw1101_bf16_test_config",
+      "pretrain",
+      "hostfile.single",
+      "1",
+      "model.hybrid_layer_pattern=K-K-K-DE",
+      "model.num_layers=8",
+      "model.moe_layer_freq=[0,0,0,0,0,0,0,1]",
+      "model.mtp_num_layers=null",
+      "model.mtp_hybrid_override_pattern=null",
+      "model.mtp_use_repeated_layer=false",
+      "model.moe_router_fusion=true",
+      "checkpoint.load=null",
+      "checkpoint.save=null",
+      "logger.save_config_filepath={run}/runtime_config.yaml"
+    ]
+  },
+  "nv": {
+    "host": "nv-example",
+    "container": "train_nv",
+    "cwd": "/replace/bridge/examples_hcu/glm53_flash",
+    "base": "/replace/runs",
+    "devices": "0,1,2,3,4,5,6,7",
+    "env": {
+      "BRIDGE_ROOT": "/replace/bridge",
+      "LOCAL_HF_PATH": "/replace/GLM-5.3-Flash",
+      "DATA_PATH": "/replace/wikitext103",
+      "GPUS": "8",
+      "EP": "8",
+      "GLOBAL_BATCH_SIZE": "8",
+      "MICRO_BATCH_SIZE": "1",
+      "SEQ_LENGTH": "128",
+      "TRAIN_ITERS": "100"
+    },
+    "argv": [
+      "bash",
+      "./train_glm53_flash_pretrain_nv.sh",
+      "glm53_flash_pretrain_16gpu_bw1101_bf16_test_config",
+      "pretrain",
+      "hostfile.single",
+      "1",
+      "model.hybrid_layer_pattern=K-K-K-DE",
+      "model.num_layers=8",
+      "model.moe_layer_freq=[0,0,0,0,0,0,0,1]",
+      "model.mtp_num_layers=null",
+      "model.mtp_hybrid_override_pattern=null",
+      "model.mtp_use_repeated_layer=false",
+      "model.moe_router_fusion=true",
+      "checkpoint.load=null",
+      "checkpoint.save=null",
+      "logger.save_config_filepath={run}/runtime_config.yaml"
+    ]
+  }
+}
