@@ -71,13 +71,15 @@ plan 会改写模板 dump_path。逐轮重复检查、执行、采集和分析�
 
 ## 4. 单变量回归
 
-先查实际源码分支，保留用户已验证的原设置。例中原命令须已有唯一的 model.moe_router_fusion=true。对照期间关 Probe，固定同一 NV 标杆，三次 HCU 从同一初态独立启动。
+先查实际源码分支，保留用户已验证的原设置。主路由隔离需要 PyYAML 和已解析的基线 YAML。确认启动器会透传尾部的 Bridge 参数。计划会从基线读取辅助融合布尔值并在三组固定，遇到冲突或重复参数停止。其他开关按旧方式传入已有的唯一显式参数，无需 --runtime-a。对照期间关 Probe，固定同一 NV 标杆，三次 HCU 从同一初态独立启动。
 
 ```bash
-python "$S/scripts/aba_plan.py" runs/site.json --change model.moe_router_fusion=false --out runs/router01
+python "$S/scripts/aba_plan.py" runs/site.json --runtime-a "$BASELINE_YAML" --change model.moe_router_fusion=false --out runs/router01
 ```
 
 按 original、variant、restored 的顺序，将第 2 节目录依次换成 runs/router01/router01-original、runs/router01/router01-variant、runs/router01/router01-restored，check、start、watch、collect 均加 --side hcu。每次确认运行结束和生效参数再继续。恢复使用原始参数和新目录。对照组不共用可写 checkpoint。
+
+主路由实验每组完成后用 [运行配置审计](tensor.md) 校验实际 YAML。若 B 同时切换了辅助融合或其他训练项，保留本组结果，修正覆盖并在新目录重跑。恢复组必须还原 A 的训练配置。禁止把计划文件当作实际运行证据。
 
 从可信的采集记录为每组建立独立 evidence.json。字段如下，哈希为小写 SHA-256。缺少实际制品时省略整组 --evidence，禁止用假值补齐。
 

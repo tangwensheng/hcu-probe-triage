@@ -1,0 +1,89 @@
+# 跨模型精度诊断
+
+选择最便宜且能区分假设的实验。先核对数据和模型状态，再区分 forward、loss、backward、累积、通信、更新和恢复。仅有 loss 时不要推断阶段。记录第一处分叉、首次超出事先容差、放大最多的位置和确认根因所需的独立证据。代码读写路径以 Skill 目录为工作目录。使用可信 PyTorch 张量和新输出目录。
+
+## 两类输入
+
+已有 hcuprobe tensor 时，保留原 stepN/rankM/dump.json 和 dump_tensor_data。不要改 CSV 拼出未采到的值。用 --order 指定已核实的执行顺序。下例是填写格式，替换逻辑名称和两端实际调用名。顺序须依据源码、调用栈、时间或调度记录，不能用 CSV 行号或字典顺序代替。调用序号和微批次需要分别核对。
+
+```json
+{
+  "parallel": "tp0.pp0.dp0",
+  "calls": [
+    {
+      "name": "block2.norm",
+      "target": "Module.0.block2.Norm.forward.0",
+      "golden": "Module.0.block2.RMSNorm.forward.0",
+      "microbatch": 0,
+      "slots": ["parameters.weight", "input.0", "output.0"]
+    }
+  ]
+}
+```
+
+两端同名可把完整调用名填入 name，省略 target 和 golden。每个槽须在两边索引真实存在且各命中一次。已核实输入生产者时，可在该调用项添加 `"producer":{"target":"Module.0.A.forward.2","golden":"Module.0.B.forward.2","call":2}`。仅用于同方向、同一步和同一并行坐标。没有生产者信息就追上游，不重复抓同一层。原生适配读取前向或反向的模块和有限 API 命名。分布式跨布局、异名槽、多步或跨阶段请用下面的事件表，先单独处理丢弃、重排、重计算和微批次。
+
+```bash
+python scripts/diagnose.py "$TARGET_DUMP" "$GOLDEN_DUMP" --order order.json --policy limits.json --out runs/boundary
+```
+
+实验侧已有边界张量时，每端准备一份 JSON。允许每个 .pt 保存单张量，或使用 key 读取张量字典。file 必须位于清单所在目录内。仅比较逻辑顺序和坐标一致的事件。按每个 rank 的局部执行顺序分别排查，跨 rank 无全序时不要宣称全局首错。
+
+```json
+{"events":[
+  {"step":0,"rank":0,"parallel":"tp0.pp0.dp0","microbatch":0,
+   "stage":"backward","direction":"backward","name":"block2.norm","call":0,
+   "role":"input","slot":"input.0","file":"grad_out.pt",
+   "probe_call":"Module.0.block2.Norm.backward.0"},
+  {"step":0,"rank":0,"parallel":"tp0.pp0.dp0","microbatch":0,
+   "stage":"backward","direction":"backward","name":"block2.norm","call":0,
+   "role":"output","slot":"output.0","file":"grad_in.pt",
+   "probe_call":"Module.0.block2.Norm.backward.0"}
+]}
+```
+
+role 可为 input、state 或 output。backward 的输入是前向输出的梯度。stage 由证据提供者按实际语义填写。可选 probe_call 必须取自本端实际记录。仅对确认的前向生产者或反向生产者填写 producer_call 和 producer_index。
+
+| stage | 下一项有区分力的检查 |
+|---|---|
+| data / weight | 样本 ID、预处理、mask、加载后参数、分片映射 |
+| forward / loss | 同输入重放、标签偏移、有效 token 数、归约分母 |
+| backward / accumulation | 反向入口梯度、梯度缩放、逐微批梯度和累积值 |
+| communication | 集合通信前后同一逻辑张量、rank 顺序、分桶和布局 |
+| optimizer / checkpoint | 学习率、梯度与动量、更新前后参数、恢复后的状态 |
+| rollout / reward | 同请求和 token、策略版本、采样状态、logprob、奖励输入与 mask |
+
+## 判据、结果和下一轮
+
+limits.json 例子为严格诊断，实际采用同端重复和正常对照制定的阈值。阶段值覆盖默认值。整数、布尔、data 和 weight 做逐位核验。跨 dtype 或形状先核对签名。其余浮点张量按 |差| > atol + rtol × |标杆| 计算超限比例，默认 max_fraction 为 0。可加 max_relative_l2 和 min_cosine，任一违反即需复核。零标杆不计算相对 L2，零向量不计算余弦。显式 bitwise 为 true 时用逐位比较。
+
+```json
+{"default":{"atol":0,"rtol":0},"stages":{"checkpoint":{"bitwise":true}}}
+```
+
+```bash
+python scripts/diagnose.py h1/events.json n1/events.json --repeats h2/events.json n2/events.json --policy limits.json --out runs/check
+python scripts/focus_plan.py runs/check/diagnosis.json --spec site.json --out runs/focus
+```
+
+- 可省略 --repeats，但须披露未测同端波动。两侧重复超限先稳定环境，非有限值优先保留首个异常。diagnosis.json 的索引从 0 开始。largest_amplification 只比较同一调用已记录的浮点输出相对 L2 减去最大输入相对 L2 的正增量。缺少必要槽时留空。只定位已观测边界。
+- next 指定下一项实验。仅两端调用名可核对且范围明确时才有第二条命令。模块可建议 mix 或 L0，已观测 API 可建议 L1。focus_plan.py 仅写 pair.json，检查参数和实际插件版本后按 [远程手册](remote.md) 的 pair.py 执行单轮。没有可见 API 时比较融合前后边界。状态类证据按实际 monitor 能力或外部 hook 取得，脚本不安装采集器。
+- 返回 2 表示重复不稳定或观测到非有限值。退出 0 也可能需要 review_boundary。within_observed_limits 仅针对已覆盖槽和声明判据。
+
+## 源码、算子与单变量试验
+
+```bash
+python scripts/trace_boundary.py path/to/layer.py SomeLayer.forward
+python scripts/replay_op.py linear x.pt w.pt --observed y.pt --variant float64
+python scripts/replay_op.py linear x.pt w.pt --grad dy.pt --observed dx.pt
+```
+
+静态提取具名函数或方法的调用、if 条件和直接 config/cfg/args 读取，不能证明动态分派或实际命中。结合运行配置和安装版本设计实验。重放支持 linear（可追加 bias）、matmul、最后一维 rms_norm、softmax、silu、精确 gelu、无 mask 无 dropout 的非因果 sdpa。RMSNorm 要明确 --eps。默认 CPU；使用授权设备时可选 --device cuda。只变计算 dtype，A 和恢复 A 均用原输入精度，B 用指定的 float32 或 float64。--grad 计算第一个输入的向量雅可比积。须核对 A 与实际训练输出、恢复 A、上游梯度和算子语义。精度敏感性不能替代目标实现的最小复现。不支持的参数或融合路径另写外部实验，保持插件只读。
+
+已有已验证的 Bridge 单变量假设时，创建 experiment.json。示例为虚构字段，只展示格式。
+
+```json
+{"module":"Module.0.Attention.forward.0","slot":"output.0","key":"model.fast_attention","runtime_key":"model.transformer.fast_attention","before":true,"after":false}
+```
+
+在 [控制器](automation.md) 的 plan 中加 --experiment experiment.json 和 --aba-atol。已审查的 argv 须显式含唯一的原值，支持同类型布尔或数值，先确认入口参数透传。要求实际筛选模块和指定模块相符、input.0 逐位相同且输出变化，额外输入、权重、状态仍需单独核实。审计 A/B 只改变 runtime_key，恢复后还原，忽略两个日志路径。未满足条件不得改用其他开关。无通用实验时仅保留原有 Router 专项适配。

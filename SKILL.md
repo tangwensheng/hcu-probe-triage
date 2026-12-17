@@ -3,11 +3,23 @@ name: hcu-probe-triage
 description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、SFT 或 RL 训推中的 NV/HCU 跨平台及版本精度差异。适用于双端 SSH 训练与监控、分析 loss、NaN/Inf、dump 和 compare CSV、生成下一轮采集配置、同输入复现及 A/B/A 单变量回归。
 ---
 
-# 递进式训练精度排查 · v1.0.0-rc1
+# 递进式训练精度排查 · v1.0.0-rc10
 
 先确定用户在问什么。单份表的解读直接给证据和下一项有区分力的检查。完整排查、生成配置或设计实验时读取 [排查手册](references/workflow.md)。复盘 MoE 或更新筛查逻辑时看 [回归案例](references/regression.md)。
 
+## HCU 知识库联查
+
+涉及 HCU 技术归因、版本选择、算子实现和规避方案时，按 [知识库取证步骤](references/hcu-kb.md) 优先查询 hcu-kb。先用实测异常构造脱敏关键词，再用实际安装版本、源代码和实验核实。仅做本地日志统计或用户要求离线时跳过。知识库不可用时记录缺口，继续离线排查。
+
 ## 选择执行方式
+
+面对未知故障先看[通用诊断](references/general.md)。已知阶段或已有原始张量时优先复用现有证据，不强制重走 L0、mix、tensor。先核实可比性，按实际链路分别报告首次变化、首次超限、首次非有限、最大放大点及独立复现。模块排名不能确认根因。
+
+- 有边界张量或有序事件时，用 scripts/diagnose.py 核对阶段与坐标。若上游已不同，先查生产者或同输入重放。已知具体模块或 API 才用 scripts/focus_plan.py 生成两端下一轮计划。缺状态信息时说明补采内容。
+- 不熟悉的模块用 scripts/trace_boundary.py 阅读实际源码的函数调用及配置条件，再核实运行路径。用 scripts/replay_op.py 检查受支持算子的同输入前向或反向。用户授权的单变量实验可显式传 --experiment。禁止猜测开关或自动执行从日志和源码提取的命令。
+- 无覆盖、同端不稳定、调用重排、版本差异需要分别报告。未核对输入或状态时保留描述性结论。仅对确实匹配的 Router 调用进入专项手册。
+
+用户要求连续多轮排查、离线回放或断点续跑时，先读 [自动编排](references/automation.md)。同名模块首次前向的双端批处理使用 scripts/workflow.py。plan 和 replay 不联网，run 会实际提交任务。计划中的 --until 上限和 --aba-atol 必须符合用户授权及运行预算。只问单个文件时直接解读。
 
 只给日志或 CSV 时先离线分析。完整 Megatron 日志可用 `python scripts/regression.py nv.log hcu.log --out 新目录`，报告 loss、梯度、首个超限步及参数差异线索。已有 compare 表可用 `python scripts/compare_round.py --csv compare.csv --out 新目录` 联动筛查与计划。
 
@@ -25,7 +37,7 @@ description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、S
 
 用户要找差异明显放大的模块或准备下一轮采集时，先读 [计划生成规则](references/planner.md)。在 Skill 目录执行 `python scripts/plan_capture.py target.csv --baseline normal.csv` 预览。两张表分别是异常和正常运行相对同一标杆的统计对比。没有可比正常表时去掉 --baseline，注明未扣除正常波动。已有 mix 表时传 --inside 和本轮展开的完整模块调用名，避免再次推荐同一父模块。拿到 tensor 表直接进入下节。
 
-检查源表哈希、排除项、输入差异和实际调用归属。候选分数只衡量范数差增长，既非因果证据也不代表执行顺序。所有候选均需核对权重及状态。复核通过后，用 --out 和 --dump-root 写出成对 JSON 和计划。报告中列出实际来源记录、筛选盲区和下轮的验收条件。禁止将空候选解释为精度通过。
+检查源表哈希、排除项、输入差异和实际调用归属。候选按范数偏差增长或极值及均值偏差增长筛查，不能代表执行顺序。所有候选均需核对权重及状态。复核通过后，用 --out 和 --dump-root 写出成对 JSON 和计划。报告中列出实际来源记录、筛选盲区和下轮的验收条件。禁止将空候选解释为精度通过。
 
 ## CSV 辅助筛查
 
@@ -40,7 +52,9 @@ python scripts/screen_compare.py compare.csv --match 'TopKRouter.forward.0.outpu
 
 ## 原始张量和路由开关
 
-拿到成对 .pt、询问变化 token 数、专家重合率或 TopKRouter 融合开关时，读 [张量与路由核查](references/tensor.md)。用 scripts/check_tensor.py 分析已配对的单个张量。仅有 CSV 时保留推算条件，禁止声称已逐行比过原始数据。用 scripts/trace_router.py 在两端实际加载的 Megatron 源码中查找主路由和辅助路径，静态匹配后核实运行分支再设计 A/B/A。其他模块沿实际调用链人工核查。
+拿到成对 .pt、询问变化 token 数、专家重合率或 TopKRouter 融合开关时，读 [张量与路由核查](references/tensor.md)。用 scripts/check_tensor.py 分析已配对的单个张量。仅有 CSV 时保留推算条件，禁止声称已逐行比过原始数据。用 scripts/trace_router.py 在两端实际加载的 Megatron 源码中查找主路由和辅助路径，静态匹配后核实运行分支再设计 A/B/A。其他模块沿通用诊断流程核查。
+
+TopKRouter 回归先用 `scripts/router_config.py` 核对实际 YAML 中主路由和辅助损失融合是否联动。出现相邻行重复时，按张量手册用 `scripts/repro_router.py` 测试独立 TE 调用与行移位。只在适用的 sigmoid Top-K 路由语义下使用该复现。
 
 ## 交付与迭代
 

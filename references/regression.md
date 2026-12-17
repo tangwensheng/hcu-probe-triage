@@ -1,5 +1,17 @@
 # 回归案例 · GLM-5.3-Flash
 
+## v1.0.0-rc10 跨模型回归
+
+在项目内执行 `python -B tests/test_triage_general.py` 和 `python -B tests/triage_blind.py --out 新目录`。前者覆盖等范数、错配、安全静态分析、通用开关和算子重放。后者用 MLP、卷积和注意力三个小模型执行 CPU 前反向与 AdamW，分别注入偏差，包含无扰动和不稳定对照。独立诊断进程只接收匿名目录中的四组事件及张量，输出预测后才写入注入标签。用 score.json 的 --seed 值可复查。关注 first_difference 与首个超限是否一致，低于阈值的注入可能在后续训练放大。对比同端非有限值时先保留溢出事件。
+
+该测试在明确边界上打分，检验给定有序观测时的定位能力。通信仅模拟布局，checkpoint 仅模拟状态回读。未验证真实集群、未观测内核或任意未知模型的自动修复。单独检查证据缺失、噪声、回退恢复和负例，保留不通过的试次。本仓库 tests 包含项目侧测试，真实训练数据需另备。
+
+## v1.0.0-rc3 路由回归
+
+在项目根目录运行 `python -B tests/test_triage_router.py -v`，依赖 PyTorch 和 PyYAML。覆盖主开关经局部变量传递、覆盖赋值、辅助路径误判、参数联动、固定辅助值、恢复组漂移和奇数长度配对。存在 2026-12-17 的本地 GLM 证据时额外检查两端实际 routing_map。跨平台有 69 行变化，其中偶数行 5、奇数行 64。与同一 HCU 上固定 logits 得到的 64 行变化分开记录。
+
+该案例的 TE 2.17.1+dtk2610.torch2110.2611181035.gbe8b9e 在 128×288、K=8、FP32 sigmoid 和专家偏置下出现相邻重复。循环移位 1 行后再逆移位，128 行的专家集合都变化，移位 2 行则恢复。此模式仅是历史复现实例。其他形状或平台按 [路由核查](tensor.md) 检查，禁止预设异常一定发生在奇数行。
+
 从本项目根目录执行。原始表保存在 result，未随 Skill 分发。没有这些文件时标记为未复跑，不用模拟结果替代。完整背景见项目 docs/glm53_flash_accuracy_report.md。
 
 ```bash
@@ -35,6 +47,6 @@ python "$S" "$D/compare_result_tensor.csv" --match TopKRouter.forward.0.output.1
 
 ## v1.0 候选版
 
-在 Linux 项目根目录执行 `python3 -B tests/test_triage_pair.py -v`。以临时命令模拟 SSH 和已安装 compare，实际创建 Linux 子进程，覆盖计划、容器命令拼接、重复启动、两端独立输出、超时、日志回收和限定坐标下载。确认缺步、重复、Inf、输入指纹不同和缺证据不会输出路径信号。测试不访问任何服务器。独立版使用合成 CSV 样例。
+在 Linux 项目根目录执行 `python3 -B tests/test_triage_pair.py -v`。以临时命令模拟 SSH 和已安装 compare，实际创建 Linux 子进程，覆盖计划、容器命令拼接、重复启动、两端独立输出、超时、日志回收和限定坐标下载。确认缺步、重复、Inf、输入指纹不同和缺证据不会输出路径信号。测试不访问任何服务器。若 CSV 样例缺失，compare 测试会跳过。
 
 用 result/单节点glm/te17_fused_false_vs_nv 的 hcu_nv.log 作为标杆，对 hcu_te17_fused_false.log 执行 regression.py。100 步平均绝对差约 0.00184474，峰值第 31 步。两份日志无法构成独立 A/B/A。真实环境验收需再验证实际入口生效、GPU 映射、断线后重连、插件关闭与开启、已知扰动及撤销、官方 compare 和同输入最小复现。

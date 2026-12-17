@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess as sp
 import sys
@@ -40,6 +41,41 @@ except Exception as e:
 """
 
 
+def idle(job):
+    nv = job["side"] == "nv"
+    cmd = (
+        [
+            "nvidia-smi",
+            "--query-gpu=index,memory.used,utilization.gpu",
+            "--format=csv,noheader,nounits",
+        ]
+        if nv
+        else ["hy-smi"]
+    )
+    output = sp.check_output(cmd, text=True, timeout=15)
+    wanted = job["env"]["CUDA_VISIBLE_DEVICES"].split(",")
+    seen = {}
+    if not nv and not re.search(r"VRAM%\s+HCU%", output):
+        raise ValueError("Unknown HCU telemetry format")
+    for row in output.splitlines():
+        fields = row.replace(",", " ").split()
+        if not fields or fields[0] not in wanted:
+            continue
+        values = fields[1:3] if nv else fields[5:7]
+        if (
+            fields[0] in seen
+            or len(values) != 2
+            or not all(
+                re.fullmatch(r"0+(?:\.0+)?" + ("" if nv else "%"), v) for v in values
+            )
+        ):
+            raise ValueError("Busy device or ambiguous telemetry")
+        seen[fields[0]] = values
+    if len(seen) != len(wanted):
+        raise ValueError("Missing or duplicate device")
+    return seen
+
+
 def remote(request):
     os.umask(0o077)
     action, job = request["action"], request["job"]
@@ -52,7 +88,7 @@ def remote(request):
         exe = shutil.which(job["argv"][0], path=env.get("PATH"))
         if not exe or not Path(exe).is_absolute() or root.exists():
             raise ValueError("Executable unavailable or run directory taken")
-        info = {}
+        info = {"idle": idle(job)} if job.get("require_idle") else {}
         for name, cmd in [
             ("git", ["git", "rev-parse", "HEAD"]),
             ("probe", ["hcuprobe", "compare", "-h"]),
@@ -80,6 +116,8 @@ def remote(request):
             "checks": info,
         }
     if action == "start":
+        if job.get("require_idle"):
+            idle(job)
         root.mkdir()
         (root / "job.json").write_text(json.dumps(job))
         env = dict(os.environ, **job["env"])

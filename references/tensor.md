@@ -27,8 +27,31 @@ LM=Megatron-bridge-das/3rdparty/Megatron-Bridge/3rdparty/Megatron-LM
 python "$S/trace_router.py" "$LM/megatron/core/transformer/moe"
 ```
 
-脚本使用 Python 3.9+ 标准库静态解析。核对文件哈希、router_sites 和 fused_returns。只有 TopKRouter.routing 直接传递开关且工具函数存在对应融合返回分支时才列候选。别名、动态补丁和其他实现需手查。manual_review 返回 2。静态命中仍需检查运行时导入路径、实际配置、路由类型、TE 版本、是否启用辅助 loss 和容量限制。其他模型依次查模块 forward、实际函数调用、条件分支、配置定义和运行覆盖，不照搬这个开关。
+脚本使用 Python 3.9+ 标准库。核对文件哈希、router_sites 的 defined_at、expression、line 及 fused_returns。支持直接传参和同一顺序代码块的单次局部赋值，包括主开关与 TE 能力条件的逻辑与。保留条件供核实，不能据此认定已执行融合。aux_inherits_main_at 给出相邻 transformer_config.py 中辅助开关随主开关赋值的位置，空数组仍须查实际 YAML。跨分支、别名、动态补丁和其他实现需手查。manual_review 返回 2。静态命中仍需检查运行时导入路径、实际配置、路由类型、TE 版本、是否启用辅助 loss 和容量限制。
+
+## 运行配置审计
+
+使用 PyYAML 和同一 HCU 端的实际运行配置。以下 S 指向 Skill 的 scripts 目录。首条只预览参数，第二条验证实际 B，第三条核对恢复组。
+
+```bash
+python "$S/router_config.py" "$A_YAML"
+python "$S/router_config.py" "$A_YAML" "$B_YAML"
+python "$S/router_config.py" "$A_YAML" "$B_YAML" "$RESTORED_YAML"
+```
+
+仅支持 model 或 model.transformer 下的显式布尔字段。主开关必须从 true 开始，辅助开关保持 A 实际值，可能为 false。字段缺失、null 或配置不符时停止自动规划，核查版本。审计忽略 logger.save_config_filepath 与 logger.tensorboard_dir，其他变化一律列出复核。config_only_matched 只证明配置检查通过。固定值使用 [A/B/A 计划](remote.md)。
 
 1. 固定 NV 标杆。HCU 用同一初态分别跑 A 原配置、B 仅关闭 model.moe_router_fusion、A 恢复原值。仅当原配置启用、入口接受覆盖并且运行配置确认生效时执行。各组重复，记录插件关闭与开启无扰动的波动范围。
 2. 核验相同 logits、expert_bias、mask、K、分组、打分、精度及 replay 状态。在同一平台对同一份输入分别执行融合和普通实现，先比丢弃前 routing_map 和概率，再比实际派发、辅助 loss 和梯度。存在并列分数时检查 K 与 K+1 边界及选取规则。
 3. 若只有 loss 恢复，保留路径级结论。主路由输出一致时单查辅助分支、容量裁剪和反向。若前向已不同，保留首个变化行及其选中专家供独立复现。用原配置恢复异常、修复后通过同输入回归来验证判断。
+
+## 相邻行重复与独立复现
+
+对有效的固定 K 矩阵，check_tensor 的 row_pattern 统计从 0 编号的奇偶行变化和两端分别重复的相邻行对数，末尾单行不计入配对。相同 token 或相同打分也可能自然重复，须用同输入参考值验证。
+
+```bash
+python "$S/repro_router.py" --cpu-reference
+python "$S/repro_router.py" --rows 128 --experts 288 --k 8 --seed 1234
+```
+
+第二条仅在已授权空闲加速卡上执行，使用当前可见默认设备。只覆盖 FP32、单组、sigmoid、expert bias、缩放 2.5 的稠密布尔路由集合。无模型、数据集和插件依赖。CPU 模式仅自检。按 0、1、2 行循环移动相同 logits，看异常跟随位置还是样本，after_undo_vs_initial 为逆移位后相对首次融合输出的变化行数。检查 boundary_ties 和 strict_score_violations，区分截断边界并列与漏选高分专家。返回 2 表示需复核，返回 0 仅代表该样例未见路由集合差异。概率、反向与训练恢复需另验。
