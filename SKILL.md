@@ -3,7 +3,7 @@ name: hcu-probe-triage
 description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、SFT 或 RL 训推中的 NV/HCU 跨平台及版本精度差异。适用于双端 SSH 训练与监控、分析 loss、NaN/Inf、dump 和 compare CSV、生成下一轮采集配置、同输入复现及 A/B/A 单变量回归。
 ---
 
-# 递进式训练精度排查 · v1.0.0-rc10
+# 递进式训练精度排查 · v1.0.0-rc14
 
 先确定用户在问什么。单份表的解读直接给证据和下一项有区分力的检查。完整排查、生成配置或设计实验时读取 [排查手册](references/workflow.md)。复盘 MoE 或更新筛查逻辑时看 [回归案例](references/regression.md)。
 
@@ -12,6 +12,16 @@ description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、S
 涉及 HCU 技术归因、版本选择、算子实现和规避方案时，按 [知识库取证步骤](references/hcu-kb.md) 优先查询 hcu-kb。先用实测异常构造脱敏关键词，再用实际安装版本、源代码和实验核实。仅做本地日志统计或用户要求离线时跳过。知识库不可用时记录缺口，继续离线排查。
 
 ## 选择执行方式
+
+Bridge 预训练需要启用 Probe 时先看[接入检查与最小插入](references/bridge-probe.md)，用 `scripts/bridge_probe.py` 检查实际 runner。已有接入优先复用。仅在无接入、接口已核实且获授权的单独副本上自动插入。以实际 dump 和关闭对照验收，避免与原生补丁冲突。
+
+即使 compare 通过，也核对绝对误差、相对 L2 和范数比。方向相近但幅度不同时，用 `scripts/check_tensor.py target.pt golden.pt --scale` 以交错位置拟合单一比例并按原 dtype 全量验证。仅解释当前样本，低精度舍入可能让多种系数等价。继续向上查相邻功能边界及状态。
+
+首步 loss 异常而 logits 对齐、统计全通过但训练指标不同，或怀疑 labels、mask、位置、packing 时，先读[监督目标与损失](references/supervision.md)。核对取批、模型入口和损失入口的有序值，运行 `scripts/check_sequence.py`。首次调用漏采时先补证，更新后权重不能当作初始状态。
+
+盲测时先封存答案，跳过回归案例、历史结论和待查源码差异。先记录可证实的异常区间、机制预测、替代解释和能推翻预测的实验，再按授权揭晓。已看过答案的复盘须标明先验。
+
+统计首差出现后，先核对该模块真实输入、参数与状态。输入已异就沿生产链向前追，在最后一致与首次不同之间补采。遇到相同范数、疑似重排、跨 rank 指纹或恢复核验时，按[边界追溯](references/boundaries.md)使用 `trace_events.py` 和 `check_tensor.py --axes`。缺失事件和重复通道歧义都需要补证。
 
 面对未知故障先看[通用诊断](references/general.md)。已知阶段或已有原始张量时优先复用现有证据，不强制重走 L0、mix、tensor。先核实可比性，按实际链路分别报告首次变化、首次超限、首次非有限、最大放大点及独立复现。模块排名不能确认根因。
 

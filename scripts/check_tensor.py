@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+from fractions import Fraction
 import json
 from pathlib import Path
 
@@ -99,11 +100,76 @@ def inspect_pair(a, b, k=None, limit=5):
     return out
 
 
+def axis_matches(target, golden):
+    """Infer target[j] = golden[mapping[j]] using half slices and verify all bytes."""
+    results = []
+    for axis, count in enumerate(target.shape):
+        if count < 2:
+            continue
+        width = target.numel() // count
+        item = dict(axis=axis, count=count)
+        results.append(item)
+        if width < 2 or count > 65536:
+            item["status"] = "insufficient_holdout_or_too_many_slices"
+            continue
+
+        def rows(t):
+            return (t.detach().cpu().movedim(axis, 0).contiguous()
+                    .reshape(count, width).view(torch.uint8).numpy())
+
+        a, b = rows(target), rows(golden)
+        split = (width // 2) * target.element_size()
+        def signature(row):
+            return hashlib.sha256(row[:split]).digest()
+
+        ref = {signature(row): i for i, row in enumerate(b)}
+        mapping = [ref.get(signature(row)) for row in a]
+        if None in mapping:
+            item["status"] = "no_match"
+        elif len(ref) != count:
+            item["status"] = "ambiguous_fit"
+        elif len(set(mapping)) != count:
+            item["status"] = "not_bijective"
+        elif any(not (a[j] == b[k]).all() for j, k in enumerate(mapping)):
+            item["status"] = "full_check_failed"
+        else:
+            offsets = {(j - k) % count for j, k in enumerate(mapping)}
+            item.update(status="exact_permutation", target_to_golden=mapping,
+                        checked_elements=target.numel(),
+                        held_out_elements=count * (width - width // 2))
+            if len(offsets) == 1:
+                item["roll_shift_mod_size"] = offsets.pop()
+    return results
+
+
+def scale_test(target, golden):
+    """Propose a scalar on alternate elements; verify every byte in source dtype."""
+    y, x = [t.detach().cpu().contiguous().flatten() for t in (target, golden)]
+    a, b = x[::2].double(), y[::2].double()
+    if not a.count_nonzero() or not x[1::2].count_nonzero():
+        return {"status": "insufficient_nonzero_support"}
+    estimate = (a @ b / (a @ a)).item()
+    if not float("-inf") < estimate < float("inf"):
+        return {"status": "unstable_fit"}
+    result = dict(status="unconfirmed", estimate=estimate,
+                  held_out_nonzero=int(x[1::2].count_nonzero()))
+    for factor in dict.fromkeys([float(Fraction(estimate).limit_denominator(d))
+                                 for d in (16, 256, 4096)] + [estimate]):
+        pred = (x.double() * factor).to(x.dtype)
+        if torch.equal(pred.view(torch.uint8), y.view(torch.uint8)):
+            result.update(status="exact_reconstruction", factor=factor, checked=x.numel())
+            break
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("target", type=Path)
     p.add_argument("golden", type=Path)
     p.add_argument("--router-top-k", type=int)
+    p.add_argument("--scale", action="store_true", help="Fit and byte-check a global scale")
+    p.add_argument("--axes", action="store_true",
+                   help="Test exact single-axis permutations on finite differing tensors (NumPy)")
     args = p.parse_args()
     try:
         tensors, files = [], []
@@ -116,6 +182,11 @@ def main():
                 f.seek(0)
                 tensors.append(torch.load(f, map_location="cpu", weights_only=True))
         result = inspect_pair(*tensors, k=args.router_top_k)
+        if args.scale and result["status"] == "observed" and tensors[0].is_floating_point():
+            if not result["bitwise_equal"]:
+                result["scale"] = scale_test(*tensors)
+        if args.axes and result["status"] == "observed" and not result["bitwise_equal"]:
+            result["axes"] = axis_matches(*tensors)
         print(
             json.dumps(
                 dict(result, target=files[0], golden=files[1]),

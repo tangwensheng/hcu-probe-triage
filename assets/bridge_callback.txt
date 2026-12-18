@@ -1,0 +1,70 @@
+    import os as _probe_os
+    import logging as _probe_logging
+    _probe_logger = _probe_logging.getLogger(__name__)
+    dump_config = _probe_os.environ.get("HCU_BRIDGE_DUMP_CONFIG", "").strip()
+    monitor_config = _probe_os.environ.get("HCU_BRIDGE_MONITOR_CONFIG", "").strip()
+    if mode == "pretrain" and (dump_config or monitor_config):
+        from megatron.bridge.training.callbacks import Callback
+
+        class ProbeCallback(Callback):
+            debugger = None
+            monitor = None
+            dump_active = False
+
+            def on_train_start(self, context):
+                if dump_config:
+                    from hcuprobe.pytorch import PrecisionDebugger
+
+                    self.debugger = PrecisionDebugger(config_path=dump_config)
+                    _probe_logger.info("hcu_probe PrecisionDebugger initialized: %s", dump_config)
+                if monitor_config:
+                    import json
+
+                    from hcuprobe.core.monitor_v2 import TrainerMonitorV2
+                    from megatron.core.num_microbatches_calculator import get_num_microbatches
+
+                    with open(monitor_config, encoding="utf-8") as stream:
+                        settings = json.load(stream)
+                    if settings.get("patch_optimizer_step") is not False:
+                        raise ValueError("Bridge monitor requires patch_optimizer_step=false")
+                    _probe_os.makedirs(settings["output_dir"], exist_ok=True)
+                    self.monitor = TrainerMonitorV2(monitor_config, fr="pytorch")
+                    microbatches = get_num_microbatches()
+                    self.monitor.start(model=context.model, optimizer=context.optimizer, grad_acc_steps=microbatches)
+                    _probe_logger.info("hcu_probe TrainerMonitorV2 started (grad_acc_steps=%d): %s", microbatches, monitor_config)
+
+            def on_train_step_start(self, context):
+                if self.debugger is not None:
+                    self.dump_active = True
+                    self.debugger.start(model=context.model)
+
+            def on_train_step_end(self, context):
+                if self.debugger is not None:
+                    self.stop_dump()
+                    self.debugger.step()
+                if self.monitor is not None:
+                    self.monitor.step()
+
+            def on_train_end(self, context):
+                self.close()
+
+            def stop_dump(self):
+                if self.dump_active:
+                    self.dump_active = False
+                    self.debugger.stop()
+
+            def close(self):
+                try:
+                    self.stop_dump()
+                finally:
+                    if self.monitor is not None:
+                        monitor, self.monitor = self.monitor, None
+                        monitor.stop()
+
+        probe = ProbeCallback()
+        try:
+            train_func(config=config, forward_step_func=step_func, callbacks=[probe])
+        finally:
+            probe.close()
+    else:
+        train_func(config=config, forward_step_func=step_func)

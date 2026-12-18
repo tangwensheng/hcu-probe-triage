@@ -1,5 +1,25 @@
 # 回归案例 · GLM-5.3-Flash
 
+## v1.0.0-rc14 · Case4
+
+experiments/blind_esn8pwsal4t，10 次有效训练。FC1 相同，8 rank 的第 1 层 FC2 输入 12582912 项精确反号，rank 0 用 --scale 重放系数 −1。残差合流后不再是反号。B9→B10→B11 单行撤销再加回，首步 loss 12.51259→11.19429→12.51259，40 对定向张量恢复。
+
+## v1.0.0-rc13 · Case3
+
+8 HCU，11 次有效短跑。正常首步 loss 11.19379～11.19438，异常 11.20987。门控与布局一致，首层 KDA 投影入口首异。官方 tensor compare 通过但相对 L2 约 0.06261。投影输入按 15/16 缩放后 BF16 全部 1048576 项相同。单行恢复 11.19438，反证 11.20987。复核 experiments/blind_dnjt4paix5t 的 pre_reveal.md、TA/TB/proj.pt。不要用单层证据推断全部层。
+
+## v1.0.0-rc12 · Case1
+
+2026-12-17，8 HCU，两步。A0/A2、B1/B2 裸跑，首步 loss 11.19438 与 11.74453。Ap/Bp 的 4344 条统计均 pass，但根模块首个 pre-hook 漏采且 step 为负，不能用更新后权重判定初态。Ad/Bd 在入口前注册，核对每 rank 526 项初始参数。原始取批、首步 logits 一致，首个模型输入差异是 labels。两步分别改变 1018 和 1023 个位置，每步共 1024 个。全部符合每行右移一位。用相同 logits 重算首个 token 交叉熵，两个误差均小于 1e-6。预测后确认在 gpt_step.py 传模型前修改了监督目标。
+
+单行撤销 C0 恢复两步主指标，B3 重现异常。Cd 对 Ad 非梯度事件恢复，仍有 10+19 条反向指纹不同，误差未定。首步 Bd grad norm 较裸跑低 0.001。未核对完整状态，日志回归仍为 descriptive_only。项目归档 experiments/blind1217_K8x92 下的 before.md、report.md、residual.txt 为依据。用 tests/test_triage_sequence.py 回放首步原始标签、下一步指纹和同 logits 重算。只分发方法，原始数据留在项目内。
+
+## v1.0.0-rc11 · Case2
+
+2026-12-17，8 HCU，8 层 BF16，两步。A1/A2 与 B1/B2 分组复跑，首步 loss 11.19438 与 13.39047。A3/B3 的 L0 首个明显统计差异在第 0 层 HyperConnection 输出。A4/B4 发现融合投影输入已经不同，A5/B5 穿过四路展开回到嵌入，A6/B6 将区间缩至词表查找返回后、Dropout 调用前。rank 0 的 524288 个元素中 523824 个不同，隐藏维右移一位可逐字节复现。先写预测，后揭晓。对输出通道 0 求和反传，命中权重梯度列从 0 变为 4095，单行撤销后回到 0。C1 主指标恢复，C6 对 A6 的 8×32 个已采事件匹配。部分采集轮首步 grad norm 浮动 0.010。范围限于这两个 batch。
+
+原始复盘依赖额外实验 Hook 和人工追溯。新版增加离线事件比对和按轴验证。项目内 `experiments/blind1217/` 保存 report.md、prereveal.md、all.csv 和回归制品，不随 Skill 分发。运行 `python -B tests/test_triage_boundaries.py` 验证错配、重复、任意置换和留出区损坏。真实数据回放按[边界追溯](boundaries.md)使用 B6 对 A6、C6 对 A6 和两组 drop_in.pt。历史重放不能计入新盲测。
+
 ## v1.0.0-rc10 跨模型回归
 
 在项目内执行 `python -B tests/test_triage_general.py` 和 `python -B tests/triage_blind.py --out 新目录`。前者覆盖等范数、错配、安全静态分析、通用开关和算子重放。后者用 MLP、卷积和注意力三个小模型执行 CPU 前反向与 AdamW，分别注入偏差，包含无扰动和不稳定对照。独立诊断进程只接收匿名目录中的四组事件及张量，输出预测后才写入注入标签。用 score.json 的 --seed 值可复查。关注 first_difference 与首个超限是否一致，低于阈值的注入可能在后续训练放大。对比同端非有限值时先保留溢出事件。

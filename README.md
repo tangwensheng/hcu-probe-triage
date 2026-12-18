@@ -1,6 +1,6 @@
 # hcu-probe-triage
 
-用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc10**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。远程流程已通过模拟测试，仍需在目标集群验收。
+用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc14**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。新增的自动插入分支已通过源码副本及模拟回调测试，仍需在对应框架版本上实测。
 
 ## 安装与使用
 
@@ -31,7 +31,7 @@ python scripts/compare_round.py --csv compare_result.csv --out runs/round01
 
 ## 离线测试
 
-需要 PyTorch 和 PyYAML。Linux 上可额外运行模拟 SSH 测试。缺少真实训练档案时，依赖它们的用例会跳过。
+需要 PyTorch、NumPy 和 PyYAML。Linux 上可额外运行模拟 SSH 测试。缺少真实训练档案时，依赖它们的用例会跳过。
 
 ```bash
 python -B -m unittest discover -s tests -p "test_triage_*.py" -v
@@ -41,3 +41,10 @@ python -B tests/triage_blind.py --seed 71198552191763 --out runs/blind01
 盲测在 CPU 执行 MLP、卷积和注意力小模型的训练。每种模型有 15 个条件，含正常、轻微扰动、非有限值和不稳定对照。独立诊断进程读取有序事件和张量，生成预测后才与注入记录核对。score.json 保存评分，predictions.json 与 labels.json 可逐例复查。每次使用新的输出目录。
 
 这些测试衡量已采集边界上的定位能力。通信仅模拟布局重排，checkpoint 仅模拟内存状态回读，未覆盖真实分布式通信、硬件内核及双端自动采集全流程。
+
+## rc14 新增能力
+
+- [接入检查](references/bridge-probe.md) 检测 Bridge 原生回调，在独立副本按需插入和还原。先执行 `python scripts/bridge_probe.py /path/to/bridge`。
+- [有序事件与张量边界](references/boundaries.md) 逐 rank 追踪首差，支持单轴重排。高余弦或等范数时可用 `python scripts/check_tensor.py target.pt golden.pt --scale` 验证定比例变化。
+- [监督信号](references/supervision.md) 核对真实标签、掩码、序列边界和逐 token 损失。
+- [复盘记录](references/regression.md) 含案例结论，独立盲测揭晓前不要读取。实验数据不随仓库分发。
