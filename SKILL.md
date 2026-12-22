@@ -3,7 +3,11 @@ name: hcu-probe-triage
 description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、SFT 或 RL 训推中的 NV/HCU 跨平台及版本精度差异。适用于双端 SSH 训练与监控、分析 loss、NaN/Inf、dump 和 compare CSV、生成下一轮采集配置、同输入复现及 A/B/A 单变量回归。
 ---
 
-# 递进式训练精度排查 · v1.0.0-rc23
+# 递进式训练精度排查 · v1.0.0-rc24
+
+## 首选原生采集和官方对比
+
+训练现场先读 [原生采集与证据检查](references/native-first.md)。先用插件采集，逐轮用 `scripts/native_round.py` 调用官方 compare，核对候选行与覆盖，再决定下一步。已经提供的官方 CSV 可直接分析。不要跳过官方对比直接解析 dump.json 代替，也不要预装一套自定义采集。写 hook 前先记录原生缺口、尝试证据和最小补点，已有张量直接重用。每轮记录原生与额外代码各自贡献。
 
 先确定用户在问什么。单份表的解读直接给证据和下一项有区分力的检查。完整排查、生成配置或设计实验时读取 [排查手册](references/workflow.md)。复盘 MoE 或更新筛查逻辑时看 [回归案例](references/regression.md)。
 
