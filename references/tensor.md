@@ -55,3 +55,14 @@ python "$S/repro_router.py" --rows 128 --experts 288 --k 8 --seed 1234
 ```
 
 第二条仅在已授权空闲加速卡上执行，使用当前可见默认设备。只覆盖 FP32、单组、sigmoid、expert bias、缩放 2.5 的稠密布尔路由集合。无模型、数据集和插件依赖。CPU 模式仅自检。按 0、1、2 行循环移动相同 logits，看异常跟随位置还是样本，after_undo_vs_initial 为逆移位后相对首次融合输出的变化行数。检查 boundary_ties 和 strict_score_violations，区分截断边界并列与漏选高分专家。返回 2 表示需复核，返回 0 仅代表该样例未见路由集合差异。概率、反向与训练恢复需另验。
+
+## 融合 API 的 L1 覆盖验证
+
+先查当前安装版本的真实调用链，确认所用扩展模块及函数名。GLM-5.3-Flash 的回归样例使用 PyTorch Probe 26.2.0+hcu.0.2.0 和 TE 2.17.1。在独立小进程只包围路由函数，使用 L1 tensor、step 0、rank 0、forward、空 scope 和 list。默认融合路径 0 条、非融合 15 条，不能据此判无异常。初始化 PrecisionDebugger 后、start 前注册实际扩展入口。
+
+```python
+import transformer_engine_torch as tex
+debugger.register_custom_api(tex, "fused_topk_with_score_function_fwd", "TE")
+```
+
+本例注册后采到 1 个 API。以真实参数签名和 dump 为准，核对 logits、bias 以及概率和路由集合。若默认已有覆盖不要重复注册。若版本不同、别名已绑定或接口不存在，先小样本验证。保存原生采集和无采集对照，退出临时进程撤销注册。独立复现只能证明接口级差异，不能代替完整训练回归。

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Probe · 精度定位</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#182f43;background:#f1f5f8;font:14px/1.45 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1260px,96%);margin:clamp(10px,3vh,32px) auto}header,.line,nav,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header,.line{justify-content:space-between}
+header{margin-bottom:14px}h1,h2,h3,p{margin:0}h1{font-size:19px}h2{font-size:16px}h3{font-size:14px}small,.sub{font-size:12px;color:#566e7d}
+button,select{cursor:pointer;font:inherit;color:inherit;border:1px solid #cedae2;background:white;border-radius:7px;padding:6px 11px}button:hover{background:#eff8f8}button[aria-pressed=true],#copy{background:#153d53;color:white;border-color:#153d53}
+.grid{display:grid;grid-template-columns:1.28fr 1fr;gap:14px}section{min-width:0;background:white;border:1px solid #dce6ed;border-radius:14px;padding:clamp(12px,1.6vw,23px)}
+#layers{display:flex;flex-direction:column}table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap;margin-top:10px;flex:1}
+td,th{padding:clamp(6px,1.2vh,13px) 7px;border-bottom:1px solid #e8eef2}th{font-size:12px;color:#546d7f;background:#f5f8fa;font-weight:500}td:first-child,th:first-child{text-align:left;font-weight:650}
+.bad{color:#ad3218;font-weight:700}tr.mark{background:#fff0e8}tr.mark td:first-child{box-shadow:inset 3px 0 #e56535;color:#ad3218}
+#focus{font-size:clamp(21px,2.1vw,31px);line-height:1.22;overflow-wrap:anywhere;margin:6px 0 12px}#badge{color:#a4391c;font-weight:650}
+#signal{background:#fff1e9;border-radius:9px;padding:10px 14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between}
+#signal strong{font-size:clamp(20px,2vw,29px);font-weight:680;display:block}#signal span{color:#a97255;font-size:20px}
+#next{margin:13px 0 6px;border-top:1px solid #e4eaee;padding-top:12px}#advice{line-height:1.6}#config{margin-top:12px;border:1px solid #d7e5eb;border-radius:10px;padding:10px;background:#f7fafc}#brief{overflow-wrap:anywhere;margin-top:5px;font-size:13px;color:#375368}
+#more{margin:6px 0 0;display:flex;flex-wrap:wrap;gap:5px}#more button{font-size:12px;padding:4px 7px}#config[hidden],#signal[hidden]{display:none}
+dialog{border:1px solid #ccdbe3;border-radius:13px;width:min(750px,95%);color:inherit;padding:18px}dialog::backdrop{background:#112f4390}pre{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}#tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:4px;margin-top:8px}
+#tiles span{font-size:12px;padding:4px;background:#f4f8fa;border-radius:4px}#tiles .bad{background:#fff0e8}
+@media(max-height:740px),(max-width:1080px){body{font-size:13px}main{margin:10px auto}section{padding:12px}td,th{padding:6px 4px}#config,#next{margin-top:8px}#next{padding-top:8px}header{margin-bottom:8px}.grid{gap:9px}button{padding:5px 8px}}
+@media(max-width:900px){.grid{grid-template-columns:1.2fr 1fr}section{padding:9px}td,th{padding:5px 3px}body{font-size:12px}#brief{font-size:12px}}
+@media(max-width:750px){.grid{display:flex;flex-direction:column-reverse}#signal{padding:5px 9px;margin-bottom:5px}#signal strong{display:inline;margin-left:8px;font-size:17px}#focus{font-size:18px;margin:2px 0 5px}h1,h2{font-size:14px}#next{display:inline;border:0;padding:0;margin:0 6px 0 0}#advice{display:inline}#config{padding:6px}td,th{padding:3px 4px}#more{margin:3px 0}table{margin-top:4px}#brief{margin-top:2px}}
+@media(max-width:430px){td,th{font-size:11px;padding:3px 2px}nav{gap:3px}button{font-size:11px;padding:4px}main{margin-top:6px}.sub,small{font-size:11px}}
+</style>
+<main>
+<header><h1>Probe　精度定位　<small id="pair"></small></h1><nav id="round"></nav></header>
+<div class="grid">
+<section id="layers">
+<div class="line"><h2>模型各层输入与输出</h2><small id="source"></small></div>
+<div class="sub" id="legend"></div>
+<table id="table"><thead><tr><th>层</th><th>输入 L2</th><th>输入差</th><th>输出 L2</th><th>输出差</th></tr></thead><tbody id="rows"></tbody></table>
+<div id="tiles"></div>
+</section>
+<section>
+<div class="line"><span id="badge">优先排查</span><small id="metric"></small></div>
+<h2 id="focus"></h2>
+<div id="signal"><div><small>输入差</small><strong id="before"></strong></div><span>→</span><div><small>输出差</small><strong id="after" class="bad"></strong></div></div>
+<p id="why"></p><div id="more"></div>
+<h3 id="next">下一步</h3><p id="advice"></p>
+<div id="config"><div class="line"><h3 id="mode"></h3><div class="actions"><button id="view">查看配置</button><button id="copy">复制配置</button></div></div><div id="brief"></div></div>
+</section>
+</div>
+</main>
+<dialog id="dialog"><div class="line"><h2 id="title"></h2><button id="close">关闭</button></div><pre id="code"></pre><small id="note"></small></dialog>
+<script id="payload" type="application/json">__DATA__</script>
+<script>
+const $=id=>document.getElementById(id), put=(id,x)=>$(id).textContent=x
+const {rounds,target,golden,reference}=JSON.parse($('payload').textContent)
+const fmt=x=>x==null||!Number.isFinite(+x)?'—':String(+Number(x).toPrecision(5))
+const pct=x=>x==null?'—':Number(x.toFixed(2))===0&&x>0?'<0.01%':Number(x.toFixed(2))+'%'
+const name=m=>(m.layer==null?'':'L'+m.layer+' · ')+m.short.split('.').pop()+(m.direction==='backward'?' 反向':'')+(m.index==='0'?'':' #'+m.index)
+const port=(m,n)=>m?.items.find(i=>i.row===m.ports[n])
+const norm=(m,n)=>port(m,n)?.norms.map(fmt).join(' / ')||'—'
+const metric=r=>r.tensor?'相对 L2':'范数差'
+const count=r=>Object.keys(r.layers).length
+const all=reference||rounds.reduce((a,b)=>count(a)>=count(b)?a:b)
+const node=(tag,txt,parent)=>{const x=document.createElement(tag);x.textContent=txt;parent.append(x);return x}
+let configText=''
+put('pair',target+' / '+golden)
+function drawLayers(r,m){
+ const ref=count(r)?r:all
+ const data=ref.modules.filter(x=>x.layer!=null&&ref.layers[x.layer]?.includes(x.call))
+ const direct=data.filter(x=>x.direction===(m?.direction||'forward')&&x.index===(m?.index||'0'))
+ const shown=direct.length?direct:data
+ const ids=[...new Set([...rounds,ref].flatMap(x=>x.modules.map(y=>y.layer).filter(i=>i!=null)))].sort((a,b)=>a-b)
+ const rows=$('rows'),tiles=$('tiles');rows.replaceChildren();tiles.replaceChildren()
+ const dense=ids.length>10
+ $('table').hidden=dense||!ids.length
+ put('source',(ref===reference?'全层参考':'R'+(rounds.indexOf(ref)+1))+' · '+metric(ref)+' · '+shown.length+' 层')
+ $('source').title=ref.file
+ put('legend',!ids.length?'未采到带层号的整层调用':(dense?'层号　输入差 → 输出差':target+' / '+golden+'　·　提示阈值 '+ref.threshold+'%')+(ref!==r?'　·　当前轮仅采子模块':''))
+ for(const id of ids){
+ const group=shown.filter(x=>x.layer===id)
+ for(const x of group.length?group:[null]){
+ const label='L'+id+(group.length>1?' '+x.short:'')
+ const warn=v=>v!=null&&v>ref.threshold
+ if(dense){
+ const cell=node('span',label+'　'+pct(x?.before)+' → '+pct(x?.after),tiles)
+ if(warn(x?.before)||warn(x?.after)||id===m?.layer)cell.className='bad'
+ cell.title=norm(x,0)+' → '+norm(x,1);continue
+ }
+ const row=node('tr','',rows)
+ if(warn(x?.before)||warn(x?.after)||id===m?.layer)row.className='mark'
+ if(x)row.title=x.call
+ node('td',label,row)
+ if(!x){node('td','未采整层',row).colSpan=4;continue}
+ for(const [k,v] of [x.before,x.after].entries()){
+ node('td',norm(x,k),row)
+ const cell=node('td',pct(v),row)
+ if(warn(v))cell.className='bad'
+ }
+ }
+ }
+}
+function config(mode,brief,body,note){
+ $('config').hidden=!body
+ if(!body)return
+ configText=body;put('mode',mode);put('brief',brief);put('title',mode);put('code',body);put('note',note)
+ put('view','查看配置');put('copy','复制配置')
+}
+function show(k,focus){
+ const r=rounds[k],lookup=new Map(r.modules.map(x=>[x.call,x]))
+ const options=r.review.map(c=>lookup.get(c))
+ const m=focus||options[0]
+ ;[...$('round').children].forEach((e,i)=>e.setAttribute('aria-pressed',i===k))
+ drawLayers(r,m);$('more').replaceChildren();$('signal').hidden=!m
+ put('metric','R'+(k+1)+' · '+metric(r))
+ put('badge',!m?'本轮筛查':m.action==='深入已核实边界'?'已核实异常':'优先排查')
+ put('focus',m?name(m):'暂无可排序的异常模块')
+ if(!m){
+ put('why','当前阈值下没有可优先核查的调用。')
+ put('advice','先核对输入、权重与未配对端口，不能仅凭范数判断通过。')
+ config();return
+ }
+ $('focus').title=m.call
+ put('before',pct(m.before));put('after',pct(m.after))
+ const router=/Router$/i.test(m.short),input=m.action==='追上游输入',confirmed=m.action==='深入已核实边界'
+ const out=port(m,1),cos=out?.cos
+ const hint=m.items.find(i=>i.io==='output'&&i.port==='1'&&i.dtypes[0].includes('bool'))
+ const reasons=[]
+ if(input)reasons.push('输入已经超限，先查上游。')
+ else if(m.action==='先查非有限')reasons.push('发现非有限值，先定位首次出现的位置。')
+ else if(r.tensor&&fmt(cos)!=='—')reasons.push('输出 Cosine '+fmt(cos)+(hint&&fmt(hint.cos)!=='—'?'，布尔输出 '+fmt(hint.cos):'')+'。')
+ else if(out)reasons.push('输出 L2　'+norm(m,1)+'。')
+ if(confirmed&&r.modules.some(x=>x.deferred_by.includes(m.call)))reasons.push('先查这里，暂缓下游。')
+ put('why',reasons.join(''))
+ const others=options.filter(x=>x!==m)
+ if(others.length){
+ const select=node('select','',$('more'));select.setAttribute('aria-label','其他异常模块')
+ node('option','其他提示（'+others.length+'）',select)
+ others.forEach(x=>node('option',name(x)+'　'+pct(x.before)+' → '+pct(x.after),select).title=x.call)
+ select.onchange=()=>{if(select.selectedIndex)show(k,others[select.selectedIndex-1])}
+ }
+ if(input){
+ put('advice','核对前一模块的输出和本模块的输入。先确认同一步、同一微批与并行坐标，再决定补采范围。');config();return
+ }
+ if(m.action==='先查非有限')put('advice','先核对输入和参数，再对比首次出现 NaN 或 Inf 的端口。')
+ else if(r.tensor)put('advice',router?(confirmed?'用相同 logits 和 bias 重放融合与非融合路径，核对概率和专家选择。':'复用当前输入和权重重放路由，核对概率与专家选择。若仍异常，再查融合入口。'):'固定输入和权重，重放本模块并比较输出，优先核对首个超限端口。')
+ else put('advice',/MoELayer$/.test(m.short)?'对比路由器与共享专家的真实输出，先看路由概率和专家选择。':'定向采集模块输入、权重及输出，核对误差是否在模块内部放大。')
+ if(!r.tensor&&!confirmed){
+ let cfg=focus?null:r.config
+ if(!cfg&&m.items.some(i=>i.names[0]===i.names[1])&&/^Module\.[\w.]+$/.test(m.call))
+ cfg={task:'tensor',level:'L0',rank:r.rank,step:[r.step],async_dump:false,extra_info:true,dump_path:'./probe_next_step'+r.step,tensor:{scope:[],list:[m.call],data_mode:[m.direction]}}
+ if(!cfg){config();return}
+ const list=cfg.tensor.list.map(c=>c.split('.').at(-3))
+ config('L0 · Tensor','Rank '+cfg.rank.join(', ')+'　Step '+cfg.step+'　·　'+list.join(' / '),JSON.stringify(cfg,null,2),'两端使用相同采集范围。启动前核对 rank、step 和各端新输出目录。')
+ }else if(router&&confirmed&&m.direction==='forward'){
+ const cfg={task:'tensor',level:'L1',rank:[0],step:[0],async_dump:false,extra_info:true,dump_path:'./probe_l1_replay',tensor:{scope:[],list:[],data_mode:['forward']}}
+ config('L1 · 独立重放','只在路由函数内采集。使用 TE 时先注册融合 API。',JSON.stringify(cfg,null,2),'仅供独立重放。若已确认使用 TE 对应入口，在 start 前注册 debugger.register_custom_api(transformer_engine_torch, "fused_topk_with_score_function_fwd", "TE")。')
+ }else{
+ const key=out?.names[0]
+ if(!key||!/^Module\.[\w.]+$/.test(key)){config();return}
+ const cmd='python scripts/check_tensor.py "$TARGET/'+key+'.pt" "$GOLDEN/'+key+'.pt" --axes'
+ config('复用 Tensor','无需重采　·　按维度核对 '+out.io+'.'+out.port,cmd,'在 Skill 目录执行。TARGET 和 GOLDEN 指向两端 dump_tensor_data，先核对文件名。')
+ put('view','查看命令');put('copy','复制命令')
+ }
+}
+rounds.forEach((r,k)=>{
+ const b=node('button','R'+(k+1)+' · '+(r.tensor?'Tensor':'统计'),$('round'))
+ b.title=r.file;b.onclick=()=>show(k)
+})
+$('view').onclick=()=>$('dialog').showModal()
+$('close').onclick=()=>$('dialog').close()
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(configText);put('copy','已复制')}catch{
+ $('dialog').showModal();const s=window.getSelection();s.removeAllRanges();const range=document.createRange();range.selectNodeContents($('code'));s.addRange(range);put('copy','请手动复制')
+}}
+show(0)
+</script></html>

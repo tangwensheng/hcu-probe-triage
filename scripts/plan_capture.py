@@ -137,6 +137,7 @@ def main():
         help="Strict lower bound in percentage points",
     )
     p.add_argument("--capture", choices=["mix", "tensor"])
+    p.add_argument("--deps", type=Path, help="Verified call dependencies bound to this CSV")
     p.add_argument("--out", type=Path, help="New directory for report and configs")
     p.add_argument("--dump-root", help="Fresh absolute Linux training output path")
     args = p.parse_args()
@@ -155,9 +156,13 @@ def main():
         if not root.is_absolute() or ".." in root.parts or len(root.parts) < 2:
             p.error("Use an absolute non-root Linux dump path without ..")
     pairs, meta, seen = read_table(args.csv, args.call)
+    from compare_view import dependencies
+    deferred, confirmed, evidence = dependencies(args.deps, meta["sha256"], seen)
     mode = args.capture or ("tensor" if args.inside else "mix")
     report = {
         "source": meta,
+        "dependency_evidence": evidence,
+        "deferred": deferred,
         "inside": args.inside,
         "call": args.call,
         "rank": args.rank,
@@ -183,6 +188,8 @@ def main():
     secondary = []
     unmatched = 0
     for key, pair in pairs.items():
+        if key in deferred:
+            continue
         gain = pair["output"]["gap_pct"] - pair["input"]["gap_pct"]
         control_gain = None
         if args.baseline:
@@ -226,6 +233,10 @@ def main():
     )
     if meta["nonfinite_records"] or (args.baseline and control["nonfinite_records"]):
         report["status"] = "inspect_nonfinite_first"
+    elif confirmed - deferred.keys():
+        # Confirmed boundaries need upstream analysis or replay, not automatic re-dumping.
+        report["status"] = "inspect_confirmed_upstream"
+        report["focus"] = sorted(confirmed - deferred.keys())
     elif not ranked:
         report["status"] = "no_candidate_check_coverage"
     elif len(ranked) > 1 and math.isclose(ranked[0]["score_pp"], ranked[1]["score_pp"]):

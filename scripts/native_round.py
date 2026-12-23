@@ -112,6 +112,9 @@ def run(a, report):
     report["usable_rows"] = usable(table, a.focus, tensor)
     report["signatures"] = summary["signature_counts"]
     require(report["usable_rows"], "No comparable metrics for requested boundary; verify coverage")
+    from compare_view import optional_view
+    step, rank = map(int, left["coordinate"])
+    report["module_view"] = optional_view(table, a.out, rank=[rank], step=step)
     report.update(status="review_native", next="Inspect matched inputs and outputs, weights and controls. "
                   + ("Reuse saved tensors for exact checks and replay." if tensor else
                      "Use compare_round.py --csv for planning. Target real calls with L0 tensor or mix."))

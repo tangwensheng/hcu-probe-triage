@@ -3,7 +3,13 @@ name: hcu-probe-triage
 description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、SFT 或 RL 训推中的 NV/HCU 跨平台及版本精度差异。适用于双端 SSH 训练与监控、分析 loss、NaN/Inf、dump 和 compare CSV、生成下一轮采集配置、同输入复现及 A/B/A 单变量回归。
 ---
 
-# 递进式训练精度排查 · v1.0.0-rc24
+# 递进式训练精度排查 · v1.0.0-rc26
+
+## 模块视图与下一步
+
+拿到官方 Compare 后优先打开自动生成的 `*_modules.html`。已有多轮 CSV 时读 [模块视图与排查顺序](references/module-view.md)，运行 `python scripts/compare_view.py stats.csv --also tensor.csv --out review`。首屏展示整层输入输出、优先排查模块、建议与配置。定向表缺少整层记录时用 `--layers-from stats.csv` 指定可比的参考表。明确标注数据来源，区分范数差与张量相对 L2。完整端口在 JSON 和 CSV 中复核。纯 API 表改用 screen_compare.py。
+
+沿本次实际计算依赖追溯。输入已异常先查生产者，输出已核实异常优先深入该边界，暂缓仅传播该异常的下游验证。保留并行分支、跨步状态和修正后残差的独立检查。行号、模块归属、误差排名都不能证明因果。已有依赖证据用 --deps 防止重复规划下游。遇到融合 API 不可见，先试插件公开的 register_custom_api 并做关闭对照，核实采集覆盖后再决定是否补点。
 
 ## 首选原生采集和官方对比
 

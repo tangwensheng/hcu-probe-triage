@@ -200,6 +200,7 @@ def choose(folder, cfg, parent, archive=None):
             allowed=(0, 2),
         )
     result = load(plan)
+    check_dependency_review(folder, result)
     require(result.get("selected"), f"Review {plan}: {result.get('status')}")
     module = result["selected"]
     require(
@@ -215,7 +216,8 @@ def choose(folder, cfg, parent, archive=None):
     if archive:
         table = archive["hcu"] / "compare.csv"
     else:
-        (table,) = out.rglob("compare_result_*.csv")
+        (table,) = (p for p in out.rglob("compare_result_*.csv")
+                    if not p.name.endswith("_modules.csv"))
     require(digest(table) == result["source"]["sha256"], "CSV changed")
     probe = result["configs"]["target"]
     task = "tensor" if parent else "statistics"
@@ -230,6 +232,21 @@ def choose(folder, cfg, parent, archive=None):
     save(folder / "decision.json", {"plan_sha256": digest(plan), "module": module})
     print("Selected", module, flush=True)
     return module, probe
+
+
+def check_dependency_review(folder, result):
+    """Recheck operator evidence even when resuming a cached decision."""
+    evidence = folder / "comparison" / "dependencies.json"
+    if not evidence.exists():
+        return
+    from compare_view import dependencies
+    report = next((p for p in evidence.parent.glob("*_modules.json")
+                   if load(p)["rounds"][0]["sha256"] == result["source"]["sha256"]), None)
+    require(report is not None, "Recreate the view for the original table before resuming")
+    calls = {m["call"] for m in load(report)["rounds"][0]["modules"]}
+    deferred, confirmed, _ = dependencies(evidence, result["source"]["sha256"], calls)
+    focus = sorted(confirmed - deferred.keys())
+    require(not focus, f"Inspect confirmed upstream boundaries before resuming: {focus}")
 
 
 def tensors(folder, cfg, module, archive=None):

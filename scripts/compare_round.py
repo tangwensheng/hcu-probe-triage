@@ -19,6 +19,7 @@ def main():
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--inside")
     p.add_argument("--baseline", type=Path)
+    p.add_argument("--deps", type=Path)
     p.add_argument("--step", type=int, default=0)
     p.add_argument("--rank", type=int, nargs="+", default=[0])
     p.add_argument("--call", type=int, default=0)
@@ -65,6 +66,8 @@ def main():
     )
     if not summary["signature_counts"].get("same_signature"):
         p.error("No matched rows. Review screen.json")
+    from compare_view import optional_view
+    optional_view(table, out, a.deps, rank=a.rank, step=a.step)
     with table.open(encoding="utf-8-sig", newline="") as f:
         if "Cosine" in next(csv.reader(f)):
             print("Tensor table. Verify matched files, then use check_tensor.py")
@@ -88,6 +91,8 @@ def main():
     ]
     if a.baseline:
         cmd += ["--baseline", str(a.baseline)]
+    if a.deps:
+        cmd += ["--deps", str(a.deps)]
     if a.inside:
         cmd += ["--inside", a.inside]
     return subprocess.run(cmd, check=False).returncode

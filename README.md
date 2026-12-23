@@ -1,14 +1,25 @@
 # hcu-probe-triage
 
-用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc24**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。自动接入曾在指定 Bridge 版本真机验证，其他版本需重新核实。
+用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc26**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。自动接入曾在指定 Bridge 版本真机验证，其他版本需重新核实。
 
-## rc24 优先原生采集和官方对比
+## rc26 精度定位
+
+[模块视图与排查顺序](references/module-view.md)介绍了如何在一屏内查看整层输入输出、优先核查模块、下一步建议和配置。可复用已有的官方 Compare 表，本地打开生成的 `*_modules.html`。定向 Tensor 表缺少整层调用时，使用同一模型的全层统计表作参考。
+
+```bash
+python scripts/compare_view.py stats.csv --also tensor.csv --out runs/view
+python scripts/compare_view.py tensor.csv --layers-from stats.csv --out runs/focus
+```
+
+已核实上游异常时，可用 `--deps` 提供绑定原表的依赖证据，暂缓下游排查。仅凭排名不能确认根因。
+
+## 优先原生采集和官方对比
 
 见 [原生采集与证据检查](references/native-first.md)。scripts/native_round.py 调用官方 compare，记录命令、摘要哈希、CSV 和有效匹配行。未覆盖时先查采集范围和配对，再决定最小补点。支持已安装 CLI 和解压 wheel 的公开入口。
 
 ## 安装与使用
 
-在可访问本私有仓库的环境中执行。已有同名 Skill 时先核对来源，避免覆盖本地修改。
+在可访问本仓库的环境中执行。已有同名 Skill 时先核对来源，避免覆盖本地修改。
 
 ```bash
 gh repo clone tangwensheng/hcu-probe-triage ~/.codex/skills/hcu-probe-triage
