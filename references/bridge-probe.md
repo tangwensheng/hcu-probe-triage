@@ -1,5 +1,7 @@
 # Bridge 原生 runner 预训练接入
 
+先按[官方接入选择](official-integration.md)检查现有入口和与当前 Bridge 版本匹配的官方 Skill。下面的静态检查可辅助确认现状。只有确实缺少可用接入时才使用 --apply-copy，不能叠加到官方接入上。
+
 先确认实际 launcher → run_recipe.py → recipe_runner.run_config → pretrain 调用链，运行环境中核对加载路径、hcuprobe 版本及 Callback 生命周期。原生补丁可能覆盖 runner，先在本轮独立副本应用已审核的原生补丁并核对重复启动行为。若启动脚本会反复打补丁冲突，先解决补丁顺序，避免反复修改入口。检查外部 sitecustomize、install、wrapper、命令行和自定义 callback，避免重复插入。只检查本次授权范围，盲测不得借此查看计算实现或比较源码差异。
 
 从 Skill 根目录执行，BRIDGE 指直接包含 scripts/training/recipe_runner.py 的目录。若工程嵌套，不要选未加载的外层仓库。需要 Python 3.9+。

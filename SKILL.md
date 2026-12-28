@@ -1,9 +1,21 @@
 ---
 name: hcu-probe-triage
-description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、SFT 或 RL 训推中的 NV/HCU 跨平台及版本精度差异。适用于双端 SSH 训练与监控、分析 loss、NaN/Inf、dump 和 compare CSV、生成下一轮采集配置、同输入复现及 A/B/A 单变量回归。
+description: 用 hcu_probe 排查 PyTorch、Megatron、verl 训练与推理中的 NV/HCU 跨平台及版本精度差异。需要插入 Probe 时优先复用官方框架 Skill。适用于双端训练与监控、分析 loss、NaN/Inf、dump 和 compare CSV、生成下一轮采集配置、同输入复现、A/B/A 单变量回归，以及检索或沉淀精度案例。
 ---
 
-# 递进式训练精度排查 · v1.0.0-rc26
+# 递进式训练精度排查 · v1.0.0-rc28
+
+## 使用案例库
+
+**独立盲测揭晓前跳过案例库（含索引）、回归记录、历史结论和待查源码差异。** 先封存异常区间、机制预测、替代解释和反证实验，再按授权揭晓。看过答案的复盘须标明先验。
+
+用户要求查案例、复盘或归档时读[案例库索引](references/cases/README.md)。普通排查先用本轮证据写出最早可疑边界和可推翻的假设，再按阶段和症状查真实案例。仅在设计对照或排除相似机制时参考人工注入。只读命中的卡片，列出案例编号、相符点、不符点及本轮要做的验证；历史指标不能代替本轮证据。无匹配时继续通用流程。
+
+## 需要接入 Probe 时优先使用官方 Skill
+
+仅分析已有日志、dump 或 CSV 时跳过接入。需要采集时先检查真实入口并复用已有接入。确需新增或修复接入时，先读[官方接入选择](references/official-integration.md)，按实际框架、版本和后端找到匹配的 hcu_probe 官方 Skill，读取其 SKILL.md，优先复用随附脚本、配置和验收方法。不要另写一套框架插桩，也不要叠加多个接入。官方覆盖不足时记录具体缺口，再选已验证的最小后备方案。
+
+官方接入完成后回到本 Skill 核对有效产物、采集副作用及两端可比性，继续官方 Compare、定向采集和回归。接入成功不能代替根因验证。
 
 ## 模块视图与下一步
 
@@ -15,7 +27,7 @@ description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、S
 
 训练现场先读 [原生采集与证据检查](references/native-first.md)。先用插件采集，逐轮用 `scripts/native_round.py` 调用官方 compare，核对候选行与覆盖，再决定下一步。已经提供的官方 CSV 可直接分析。不要跳过官方对比直接解析 dump.json 代替，也不要预装一套自定义采集。写 hook 前先记录原生缺口、尝试证据和最小补点，已有张量直接重用。每轮记录原生与额外代码各自贡献。
 
-先确定用户在问什么。单份表的解读直接给证据和下一项有区分力的检查。完整排查、生成配置或设计实验时读取 [排查手册](references/workflow.md)。复盘 MoE 或更新筛查逻辑时看 [回归案例](references/regression.md)。
+先确定用户在问什么。单份表的解读直接给证据和下一项有区分力的检查。完整排查、生成配置或设计实验时读取 [排查手册](references/workflow.md)。更新筛查逻辑时看 [回归检查](references/regression.md)。
 
 ## HCU 知识库联查
 
@@ -23,13 +35,11 @@ description: 用 hcu_probe 排查 PyTorch 训练、Megatron-Bridge 预训练、S
 
 ## 选择执行方式
 
-Bridge 预训练需要启用 Probe 时先看[接入检查与最小插入](references/bridge-probe.md)，用 `scripts/bridge_probe.py` 检查实际 runner。已有接入优先复用。仅在无接入、接口已核实且获授权的单独副本上自动插入。以实际 dump 和关闭对照验收，避免与原生补丁冲突。
+Megatron-Bridge 与 Megatron-LM-das 分开判断。只有现有接入和官方方案均不适用时，才按 [Bridge 最小接入](references/bridge-probe.md) 在已授权的独立副本中插入。
 
 即使 compare 通过，也核对绝对误差、相对 L2 和范数比。方向相近但幅度不同时，用 `scripts/check_tensor.py target.pt golden.pt --scale` 以交错位置拟合单一比例并按原 dtype 全量验证。仅解释当前样本，低精度舍入可能让多种系数等价。继续向上查相邻功能边界及状态。
 
 首步 loss 异常而 logits 对齐、统计全通过但训练指标不同，或怀疑 labels、mask、位置、packing 时，先读[监督目标与损失](references/supervision.md)。核对取批、模型入口和损失入口的有序值，运行 `scripts/check_sequence.py`。首次调用漏采时先补证，更新后权重不能当作初始状态。
-
-盲测时先封存答案，跳过回归案例、历史结论和待查源码差异。先记录可证实的异常区间、机制预测、替代解释和能推翻预测的实验，再按授权揭晓。已看过答案的复盘须标明先验。
 
 统计首差出现后，先核对该模块真实输入、参数与状态。输入已异就沿生产链向前追，在最后一致与首次不同之间补采。遇到相同范数、疑似重排、跨 rank 指纹或恢复核验时，按[边界追溯](references/boundaries.md)使用 `trace_events.py` 和 `check_tensor.py --axes`。缺失事件和重复通道歧义都需要补证。
 

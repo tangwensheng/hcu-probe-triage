@@ -1,8 +1,16 @@
 # hcu-probe-triage
 
-用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc26**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。自动接入曾在指定 Bridge 版本真机验证，其他版本需重新核实。
+用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc28**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。自动接入曾在指定 Bridge 版本真机验证，其他版本需重新核实。
 
-## rc26 精度定位
+## 精度排查案例库
+
+[按阶段和症状查找](references/cases/README.md) · [真实案例：GLM-5.3-Flash](references/cases/real/glm53-flash-router.md) · [人工注入目录](references/cases/injected/)
+
+真实故障与 13 轮人工注入分区记录，含 12 个生效扰动和 1 个阴性对照。每页给出观测、关键边界、最小验证、恢复结果和限制。新问题先依据本轮证据提出假设，再查相似案例。独立盲测揭晓前跳过案例库和历史回归。
+
+示例：给 $hcu-probe-triage 提供两端的 Compare 表，说明「首步 loss 分离，但模块统计全过。请先分析本轮证据，再查案例库，列出相似点、不同点和能推翻假设的最小实验」。
+
+## 精度定位
 
 [模块视图与排查顺序](references/module-view.md)介绍了如何在一屏内查看整层输入输出、优先核查模块、下一步建议和配置。可复用已有的官方 Compare 表，本地打开生成的 `*_modules.html`。定向 Tensor 表缺少整层调用时，使用同一模型的全层统计表作参考。
 
@@ -14,6 +22,8 @@ python scripts/compare_view.py tensor.csv --layers-from stats.csv --out runs/foc
 已核实上游异常时，可用 `--deps` 提供绑定原表的依赖证据，暂缓下游排查。仅凭排名不能确认根因。
 
 ## 优先原生采集和官方对比
+
+先复用现有接入。需要新增或修复接入时，按[官方 Skill 选择手册](references/official-integration.md)查找与当前框架和版本匹配的官方方案。可用 `python scripts/official_skills.py --repo <官方仓库根目录>` 只读列出候选。
 
 见 [原生采集与证据检查](references/native-first.md)。scripts/native_round.py 调用官方 compare，记录命令、摘要哈希、CSV 和有效匹配行。未覆盖时先查采集范围和配对，再决定最小补点。支持已安装 CLI 和解压 wheel 的公开入口。
 
@@ -40,7 +50,7 @@ python scripts/compare_round.py --csv compare_result.csv --out runs/round01
 - [双端 SSH 运行和回归](references/remote.md) 与 [示例配置](assets/pair.example.json)
 - [采集计划](references/planner.md) 和 [张量与路由分析](references/tensor.md)
 - [跨模型诊断](references/general.md) 与 [自动编排](references/automation.md)
-- [GLM53 回归案例](references/regression.md)
+- [案例库](references/cases/README.md) 和 [回归检查](references/regression.md)
 
 控制端建议 Python 3.10+。原始张量检查另需 PyTorch，直接对 dump 执行 compare 需在分析环境安装兼容的 hcuprobe。插件、训练框架、模型、集群配置及真实案例数据均不随仓库分发。文档中的 result 路径指原始实验目录。远程任务仅在授权范围内执行，先审查计划，凭据由 SSH 管理。
 
@@ -59,11 +69,10 @@ python -B tests/triage_blind.py --seed 71198552191763 --out runs/blind01
 
 ## rc15 至 rc23
 
-补充 13 轮真机盲测的排查经验，覆盖分支合并、反向梯度、实际学习率、单 rank 舍入及损失归约。新增 scripts/check_merge.py 验证双分支合并系数。案例中的 experiments 路径为实验工作区索引，仓库不包含现场数据。
+补充 13 轮真机盲测的排查经验，覆盖分支合并、反向梯度、实际学习率、单 rank 舍入及损失归约。新增 scripts/check_merge.py 验证双分支合并系数。仓库只分发脱敏案例摘要。
 
 ## rc14 新增能力
 
 - [接入检查](references/bridge-probe.md) 检测 Bridge 原生回调，在独立副本按需插入和还原。先执行 `python scripts/bridge_probe.py /path/to/bridge`。
 - [有序事件与张量边界](references/boundaries.md) 逐 rank 追踪首差，支持单轴重排。高余弦或等范数时可用 `python scripts/check_tensor.py target.pt golden.pt --scale` 验证定比例变化。
 - [监督信号](references/supervision.md) 核对真实标签、掩码、序列边界和逐 token 损失。
-- [复盘记录](references/regression.md) 含案例结论，独立盲测揭晓前不要读取。实验数据不随仓库分发。
