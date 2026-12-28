@@ -11,6 +11,8 @@
 | 案例 | 可检索的现象 | 证据范围 |
 |---|---|---|
 | [REAL-001 · GLM-5.3-Flash 融合 Top-K 路由](real/glm53-flash-router.md) | NV/HCU 首步 loss 分离，MoE 输出放大，TopKRouter 相邻行重复 | 同输入独立重放、训练 A/B/A，定位到指定版本的融合前向接口 |
+| [REAL-002 · Kimi-K3 fused CE 的 torch.compile 大形状原地写回损坏](real/k3-fused-ce-compile.md) | HCU 首步 loss NaN、grad norm 约为 NV 的 270 倍，logits 有限、反向梯度有限但错 | 真实形状单测、关闭 torch.compile 单变量开关、NV 同形状对照 |
+| [REAL-003 · Kimi-K3 同 seed 初始权重跨平台不同](real/k3-weight-init-rng.md) | 首步起 loss 有 ~0.05 固定偏移（0.35%），grad norm 接近，参数统计不同 | 参数指纹、位级 RNG 单测、CPU 初始化后代理配置对齐验证 |
 
 ## 人工注入 · injected
 
@@ -42,6 +44,9 @@
 ## 相似症状如何分流
 
 - **路由集合改变**：只有单 rank 的上游激活先变，查 Case12；gating 返回与 routing 实参不一致，查 Case6；固定同一份 logits、偏置和 mask 后仍重复，查 REAL-001。不要因模型名相同预设融合开关。
+- **loss 从第一步就偏固定绝对差、grad norm 接近**：先比初始权重指纹（REAL-003），同 seed 不代表权重相同；`scripts/check_init_weights.py` 可对两份 L0 statistics dump 的参数 Max/Min 做比对。权重对齐后再看前向和 loss。
+- **NaN loss 但各模块反向梯度有限、grad norm 异常放大**：查 loss/融合路径里对大张量做原地写回的编译算子（REAL-002）；用真实形状微复现，并做关闭 torch.compile 的单变量对照。
+- **统计 NormRelativeErr 为 0 但 Max/Min 不同**：bf16 张量的 Norm 在 dump 里按低精度存储，NormRelativeErr 会失真；改看 Max/Min/Mean diff 或 dtype=float32 的量。
 - **统计通过、loss 不同**：先比模型入口 labels（Case1），再比实际采用的 mask（Case11），最后比归约局部和与计数（Case13）。
 - **前向差异很小**：先判断梯度在更新前是否已变（Case9），否则比较首次非零更新中的实际 LR 和参数增量（Case10）。
 

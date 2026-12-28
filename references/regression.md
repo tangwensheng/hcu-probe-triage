@@ -8,6 +8,14 @@
 - `python -B tests/test_triage_boundaries.py`：错配、重复、任意置换和留出区损坏。参考 [Case2](cases/injected/case-02.md)，沿[真实边界](boundaries.md)核查投影输入之前的生产者。
 - 对照 [Case11](cases/injected/case-11.md) 与 [Case13](cases/injected/case-13.md)：能区分外层掩码被覆盖与局部和实际漏项。历史重放不计作新盲测。
 
+## v1.0.0-rc29 权重指纹与 K3 案例
+
+在项目根目录执行 `python -B tests/test_triage_init_weights.py -v`。脚本 `scripts/check_init_weights.py` 对两份 L0 statistics dump 的所有 `parameters` 记录比较 dtype/shape/Max/Min 并输出指纹 MD5；只看 `parameters`、忽略 `parameters_grad`，非 statistics 或空 data 返回 2。合成的相同参数应返回 0 且两端 digest 相同；Max 不同或缺参数应返回 1 并列出差异字段；缺失计数须与实际一致。
+
+真实数据复核方式与限制见 [REAL-003](cases/real/k3-weight-init-rng.md)：在 2026-12-28 的 Kimi-K3 代理配置（4 卡、seq 16384）dump 上，两端 `weights_identical=true`、2448 条参数 digest 相同；在更早的 8 卡 64k 默认 CUDA 初始化 dump 上，1552 对参数中 1184 对不同（A_log/dt_bias/大权重 Max 不同）。Max/Min 相同是强指纹但不是逐元素位比对；判断权重是否逐位一致时结合同端复现和 CPU 初始化/共享 checkpoint 的实验。
+
+[REAL-002](cases/real/k3-fused-ce-compile.md) 的大形状 fused CE 复现依赖真实分片形状和本端 torch/triton，不随仓库分发，只能按卡片步骤在本端容器复现；`K3_DISABLE_CE_COMPILE=1` 类开关的语义以本端源码为准，不要照抄名称。bf16 Norm 舍入导致的 NormRelativeErr 失真是 dump 统计行为，见 `references/general.md`；比较统计时以 Max/Min/Mean diff 为准。
+
 ## v1.0.0-rc10 跨模型回归
 
 在项目内执行 `python -B tests/test_triage_general.py` 和 `python -B tests/triage_blind.py --out 新目录`。前者覆盖等范数、错配、安全静态分析、通用开关和算子重放。后者用 MLP、卷积和注意力三个小模型执行 CPU 前反向与 AdamW，分别注入偏差，包含无扰动和不稳定对照。独立诊断进程只接收匿名目录中的四组事件及张量，输出预测后才写入注入标签。用 score.json 的 --seed 值可复查。关注 first_difference 与首个超限是否一致，低于阈值的注入可能在后续训练放大。对比同端非有限值时先保留溢出事件。

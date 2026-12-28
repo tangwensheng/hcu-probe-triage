@@ -13,17 +13,18 @@
 
 优先读取已有制品。若仅开展离线分析，列出缺组和影响，无需为补组启动训练。结果目录按实验组、运行 ID 隔离，避免误续训或覆盖基线。记录代码和补丁 SHA、插件 whl 哈希、实际加载的框架版本、设备/驱动、运行时配置及模型和数据文件 SHA-256。
 
-**比较资格。** 匹配有效 step、microbatch、TP/PP/DP/EP/CP 坐标、逻辑模块、方向、调用序号和张量槽。核对 batch、累积、并行切分、dtype、优化器和 LR schedule。逐元素检查输入、标签、position IDs、loss/attention mask、加载后参数和必要状态。VLM 加图像及 grid，packed 数据加边界和 padding，RL 按请求配对并核对实际 token 和权重版本。相同 seed、请求 ID 或长度各自都不足以证明输入相同。输入不齐时，允许描述差异，暂停模型归因，优先找数据顺序、预处理、恢复位置或重放固定 batch。
+**比较资格。** 匹配有效 step、microbatch、TP/PP/DP/EP/CP 坐标、逻辑模块、方向、调用序号和张量槽。核对 batch、累积、并行切分、dtype、优化器和 LR schedule。逐元素检查输入、标签、position IDs、loss/attention mask、加载后参数和必要状态。VLM 加图像及 grid，packed 数据加边界和 padding，RL 按请求配对并核对实际 token 和权重版本。相同 seed、请求 ID 或长度各自都不足以证明输入相同。**加载后权重同样要核对**：先用两端 dump 的 `parameters` 统计（dtype/shape/Max/Min 指纹，可用 `scripts/check_init_weights.py TARGET_DUMP GOLDEN_DUMP`）确认两端初始权重一致，再解释 forward/loss 差异。跨设备类型（SM 数不同）或 torch 版本不同时，CUDA RNG 的 `normal_`/`randn` 流可能不可复现：大张量的分布 kernel grid 随 SM 数变化，fp32 `normal_` 还会随版本变化，各框架自定义初始化也可能绕过 `use_cpu_initialization` 直接走 CUDA RNG。权重不一致时先固定权重（CPU 初始化或加载同一份 checkpoint），否则后续模块差异都会被不同起始权重放大。输入不齐时，允许描述差异，暂停模型归因，优先找数据顺序、预处理、恢复位置或重放固定 batch。
 
-**判据。** 在看待测结果前，依据同端重复波动、已知正常组、dtype 与任务要求分别约定曲线、张量和离散输出容差。样本太少就给实测范围和待验证结论。整数 ID、mask 等按元素精确比较。同布局权重优先检查 bitwise。浮点量同时看最大绝对误差、余弦、相对 L2 和超阈值元素比例。相对 L2 用 ‖A−B‖₂ / max(‖B‖₂, ε)，声明 ε，近零和全零另看绝对量。单独的 NormRelativeErr 比较两个范数，无法替代此指标。
+**判据。** 在看待测结果前，依据同端重复波动、已知正常组、dtype 与任务要求分别约定曲线、张量和离散输出容差。样本太少就给实测范围和待验证结论。整数 ID、mask 等按元素精确比较。同布局权重优先检查 bitwise。浮点量同时看最大绝对误差、余弦、相对 L2 和超阈值元素比例。相对 L2 用 ‖A−B‖₂ / max(‖B‖₂, ε)，声明 ε，近零和全零另看绝对量。单独的 NormRelativeErr 比较两个范数，无法替代此指标；低精度（如 bf16）张量在 L0 dump 中的 Norm 可能按低精度舍入存储，两个不同张量也可能得到 0 的 NormRelativeErr，此时改看 Max/Min/Mean diff 或 float32 统计。
 
 ## 二、按现象选择最小证据
 
 | 现象 | 优先检查 | 何时改变方向 |
 |---|---|---|
 | loss 从第一步偏离 | 权重、输入、forward、logits、label shift、mask 和 loss 归约 | 前向及 loss 对齐后再看反向 |
+| loss 从第一步起有固定绝对偏移、grad norm 接近 | 先比两端加载后的权重指纹（`scripts/check_init_weights.py TARGET_DUMP GOLDEN_DUMP`，看 parameters 的 dtype/shape/Max/Min）；再查输入与 forward | 权重一致后再查 forward/loss；权重不同时先固定权重（CPU 初始化或共享 checkpoint）再比较 |
+| NaN / Inf，且各模块反向梯度有限、grad norm 异常放大 | 保存首个非有限步及前一步，运行 overflow_check，找输入有限、输出非有限的节点；重点查 loss/融合路径（如 fused cross-entropy）里对大张量（fp32 ≥ 2^30 元素 / 4 GiB）做原地写回的 torch.compile 算子，用真实形状微复现 | 只有 norm 为 Inf 时，同时查原张量有限性和归约溢出；单测能在同端复现且关闭编译后恢复，支持实现级定位 |
 | 若干步才分叉 | 对齐消费样本和 LR，找最后正常步与首个异常步，用 Monitor 看梯度、优化器状态、参数 | 更新前相同而更新后不同，查 clip、精度、优化器和跳步 |
-| NaN / Inf | 保存首个非有限步及前一步，运行 overflow_check，找输入有限、输出非有限的节点 | 只有 norm 为 Inf 时，同时查原张量有限性和归约溢出 |
 | 仅多卡异常 | 比较 collective 前后、切片顺序、分组、归约精度和通信重叠 | 转换到同一逻辑布局后再计算差异 |
 | 续训或 SFT 异常 | checkpoint 恢复、优化器及 RNG、模板和监督 token | 先比恢复后首批或同一模板下的有效 token |
 | RL 训推异常 | 同一 prompt 的 prefill 和 logprob，再查 rollout 采样、reward、KL、advantage、ratio | 对随机生成另做分布检验，不能用单条生成序列证明数值缺陷 |

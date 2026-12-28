@@ -1,12 +1,12 @@
 # hcu-probe-triage
 
-用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc28**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。自动接入曾在指定 Bridge 版本真机验证，其他版本需重新核实。
+用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc29**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。自动接入曾在指定 Bridge 版本真机验证，其他版本需重新核实。
 
 ## 精度排查案例库
 
-[按阶段和症状查找](references/cases/README.md) · [真实案例：GLM-5.3-Flash](references/cases/real/glm53-flash-router.md) · [人工注入目录](references/cases/injected/)
+[按阶段和症状查找](references/cases/README.md) · [真实案例：GLM-5.3-Flash](references/cases/real/glm53-flash-router.md) · [真实案例：Kimi-K3 fused CE 编译 NaN](references/cases/real/k3-fused-ce-compile.md) · [真实案例：Kimi-K3 权重初始化](references/cases/real/k3-weight-init-rng.md) · [人工注入目录](references/cases/injected/)
 
-真实故障与 13 轮人工注入分区记录，含 12 个生效扰动和 1 个阴性对照。每页给出观测、关键边界、最小验证、恢复结果和限制。新问题先依据本轮证据提出假设，再查相似案例。独立盲测揭晓前跳过案例库和历史回归。
+真实故障（REAL-001 至 REAL-003）与 13 轮人工注入分区记录，含 12 个生效扰动和 1 个阴性对照。每页给出观测、关键边界、最小验证、恢复结果和限制。新问题先依据本轮证据提出假设，再查相似案例。独立盲测揭晓前跳过案例库和历史回归。
 
 示例：给 $hcu-probe-triage 提供两端的 Compare 表，说明「首步 loss 分离，但模块统计全过。请先分析本轮证据，再查案例库，列出相似点、不同点和能推翻假设的最小实验」。
 
@@ -66,6 +66,10 @@ python -B tests/triage_blind.py --seed 71198552191763 --out runs/blind01
 盲测在 CPU 执行 MLP、卷积和注意力小模型的训练。每种模型有 15 个条件，含正常、轻微扰动、非有限值和不稳定对照。独立诊断进程读取有序事件和张量，生成预测后才与注入记录核对。score.json 保存评分，predictions.json 与 labels.json 可逐例复查。每次使用新的输出目录。
 
 这些测试衡量已采集边界上的定位能力。通信仅模拟布局重排，checkpoint 仅模拟内存状态回读，未覆盖真实分布式通信、硬件内核及双端自动采集全流程。
+
+## rc29
+
+新增 REAL-002（Kimi-K3 fused CE 的 torch.compile 大形状原地写回损坏 → NaN）与 REAL-003（同 seed 初始权重跨平台不同 → 0.35% loss 固定偏移），以及 `scripts/check_init_weights.py`：比较两份 L0 statistics dump 中全部 `parameters` 的 dtype/shape/Max/Min 与指纹 MD5。通用手册补充权重指纹阈值、NaN 且梯度有限时的融合/编译算子排查、以及 bf16 Norm 统计舍入导致的 NormRelativeErr 失真。
 
 ## rc15 至 rc23
 

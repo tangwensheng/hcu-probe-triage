@@ -2,6 +2,12 @@
 
 选择最便宜且能区分假设的实验。先核对数据和模型状态，再区分 forward、loss、backward、累积、通信、更新和恢复。仅有 loss 时不要推断阶段。记录第一处分叉、首次超出事先容差、放大最多的位置和确认根因所需的独立证据。代码读写路径以 Skill 目录为工作目录。使用可信 PyTorch 张量和新输出目录。
 
+loss 从首步起有固定绝对偏移、grad norm 接近时，先核对两端加载后的权重是否相同：同 seed 不证明同权重。用 `scripts/check_init_weights.py TARGET_DUMP GOLDEN_DUMP` 比较两份 L0 statistics dump 的 parameters 摘要（dtype/shape/Max/Min 与指纹 MD5）。跨设备类型或 torch 版本时，CUDA RNG 的 `normal_`/`randn` 流可能不可复现：分布 kernel 的 grid 依赖 SM 数（超过约 204800–221184 元素的 bf16 `normal_` 即分叉），fp32 `normal_` 在不同 torch 版本间连 3072 元素都可能不同；CPU RNG 在两端一致。框架内自定义初始化（如 GDN/KDA 的 conv1d、dt_bias、A_log）可能硬编码 CUDA 设备与 CUDA RNG tracker，绕过 `use_cpu_initialization`。两端权重不同时应先固定权重（CPU 初始化并补齐绕过路径，或加载同一份 checkpoint）再比较 forward/loss，否则模块排名会被起始差异放大。
+
+NaN loss 但各模块反向梯度有限且 grad norm 异常放大时，优先查 loss 或融合路径里对大张量做原地写回的 `torch.compile`/融合算子：logits 等前驱张量有限，非有限值只出现在 loss 计算内部，反向用被写坏的中间 buffer 得到有限但错误的梯度。用真实形状做单卡微单测（覆盖本端实际分片与 dtype），对比 eager 与 compiled；检查生成的 Triton kernel 是否用 32 位偏移（`xnumel: i32`、`pointer_range: 32`）——fp32 张量 ≥ 2^30 元素（4 GiB）时可能溢出导致部分元素未写回。再用关闭编译的单变量开关和另一端同形状对照确认平台相关性。
+
+L0 statistics dump 中低精度（bf16）张量的 Norm 可能按该精度舍入存储，两个不同张量也会得到 0 的 NormRelativeErr；判断是否一致要看 Max/Min/Mean diff 或 dtype=float32 的统计，不要把 NormRelativeErr=0 当成张量相同。
+
 ## 两类输入
 
 模块统计通过但损失分叉时，补采归约函数实际收到的逐位置损失、候选掩码、局部加权和与有效计数。用同一份输入在隔离副本重放，针对未归一化局部和求逐位置梯度。线性加权时用梯度与输入点积重建局部和，结合分母检查漏项、周期屏蔽或日志归一化差异。记录实验侧补采，避免将其计作插件原生覆盖。
