@@ -8,6 +8,10 @@
 - `python -B tests/test_triage_boundaries.py`：错配、重复、任意置换和留出区损坏。参考 [Case2](cases/injected/case-02.md)，沿[真实边界](boundaries.md)核查投影输入之前的生产者。
 - 对照 [Case11](cases/injected/case-11.md) 与 [Case13](cases/injected/case-13.md)：能区分外层掩码被覆盖与局部和实际漏项。历史重放不计作新盲测。
 
+## v1.0.0-rc30 Newton-Schulz 精度与 K3 案例
+
+在项目根目录执行 `python -B tests/test_triage_ns_precision.py -v`。脚本 `scripts/check_ns_precision.py` 用同一份固定输入跑 quintic Newton-Schulz 三种路径：fp64 参考、fp32（high）、bf16（medium，镜像 emerging_optimizers 的 `X.to(torch.bfloat16)` 分支），输出对 fp64 参考的 max/mean 误差、输出 md5 与逐 step md5；装有 emerging_optimizers 时额外跑其 `newton_schulz` 的 high/medium 对照。测试覆盖系数循环、bf16 路径误差不小于 fp32、逐 step md5 互不相同、非方阵转置与 CLI 非法参数返回 2。真实数据见 [REAL-004](cases/real/k3-muon-medium-bf16-ns.md)：Kimi-K3 8 卡 64k（2026-12-28）1024×1024 的 NS 输出相对 fp64 参考 max_rel HCU high 0.0024 / medium 0.0114、NV high 0.0014 / medium 0.0082，medium md5 两端不同（`625ed50862c2` vs `480391a087af`）；8 个真实权重形状 med_rel 0.0098–0.0146（HCU）/ 0.0098–0.0135（NV），high_rel 0.0015–0.0060。该差异在 step0/step1 的 L0 compare 中被前向/反向跨端 bf16 舍入差掩盖（med8_s1 与 high8_s1 视图几乎一致），只能靠微测试、step1 参数 Mean 差异（medium 多 32 个参数，`experts.linear_fc1`/`shared_experts.linear_fc2`）和源码定位；5 步 loss 影响同端 ≤0.024%、跨端 ≤0.014%。bf16 矩阵乘两端都是 fp32 累加（`[1,1e-3×1023]` 点积 2.015625 相同），差异是累加顺序的逐位舍入。
+
 ## v1.0.0-rc29 权重指纹与 K3 案例
 
 在项目根目录执行 `python -B tests/test_triage_init_weights.py -v`。脚本 `scripts/check_init_weights.py` 对两份 L0 statistics dump 的所有 `parameters` 记录比较 dtype/shape/Max/Min 并输出指纹 MD5；只看 `parameters`、忽略 `parameters_grad`，非 statistics 或空 data 返回 2。合成的相同参数应返回 0 且两端 digest 相同；Max 不同或缺参数应返回 1 并列出差异字段；缺失计数须与实际一致。

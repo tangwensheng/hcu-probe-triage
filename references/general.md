@@ -8,6 +8,8 @@ NaN loss 但各模块反向梯度有限且 grad norm 异常放大时，优先查
 
 L0 statistics dump 中低精度（bf16）张量的 Norm 可能按该精度舍入存储，两个不同张量也会得到 0 的 NormRelativeErr；判断是否一致要看 Max/Min/Mean diff 或 dtype=float32 的统计，不要把 NormRelativeErr=0 当成张量相同。
 
+前向/反向统计与另一端一致、loss 只在第一次优化器更新后才分开，或换优化器精度开关后曲线变化时，查优化器内部精度：Muon 的 `--muon-fp32-matmul-prec`（`medium` 会让 emerging_optimizers 显式把归一化输入转 bf16，5 步 NS 全程 bf16、每步舍入；`high` 为 fp32/TF32，`highest` 为 fp32；日志出现 `Using BF16 I/O kernels for Newton-Schulz iteration.` 即命中）。用 `scripts/check_ns_precision.py --shape MxN --device cuda` 对 fp64 参考量化 NS 误差（medium 约为 high 的 5 倍），并逐 step 看 md5 分歧（第 0 步 `A = X @ X.mT` 的 bf16 GEMM 起两端就不同）。两端 bf16 GEMM 都是 fp32 累加，差异是累加顺序/分块的逐位舍入，不是坏 kernel；lr 较小时 1 步更新量小于 bf16 权重 ulp，step1 的 Max/Min 参数指纹可能看不到差异，需看 Mean/Norm 或更长步。标准 L0 compare 也可能被前向/反向的跨端 bf16 舍入差掩盖，不能据此排除。
+
 ## 两类输入
 
 模块统计通过但损失分叉时，补采归约函数实际收到的逐位置损失、候选掩码、局部加权和与有效计数。用同一份输入在隔离副本重放，针对未归一化局部和求逐位置梯度。线性加权时用梯度与输入点积重建局部和，结合分母检查漏项、周期屏蔽或日志归一化差异。记录实验侧补采，避免将其计作插件原生覆盖。

@@ -25,6 +25,7 @@
 | loss 从第一步起有固定绝对偏移、grad norm 接近 | 先比两端加载后的权重指纹（`scripts/check_init_weights.py TARGET_DUMP GOLDEN_DUMP`，看 parameters 的 dtype/shape/Max/Min）；再查输入与 forward | 权重一致后再查 forward/loss；权重不同时先固定权重（CPU 初始化或共享 checkpoint）再比较 |
 | NaN / Inf，且各模块反向梯度有限、grad norm 异常放大 | 保存首个非有限步及前一步，运行 overflow_check，找输入有限、输出非有限的节点；重点查 loss/融合路径（如 fused cross-entropy）里对大张量（fp32 ≥ 2^30 元素 / 4 GiB）做原地写回的 torch.compile 算子，用真实形状微复现 | 只有 norm 为 Inf 时，同时查原张量有限性和归约溢出；单测能在同端复现且关闭编译后恢复，支持实现级定位 |
 | 若干步才分叉 | 对齐消费样本和 LR，找最后正常步与首个异常步，用 Monitor 看梯度、优化器状态、参数 | 更新前相同而更新后不同，查 clip、精度、优化器和跳步 |
+| 前向/反向统计一致，loss 只在首次更新后分开，或换优化器精度开关后变化 | 查优化器内部精度开关（如 Muon `--muon-fp32-matmul-prec`：medium→bf16 NS）；`scripts/check_ns_precision.py` 对 fp64 参考量化 NS 误差，比 step1 参数 Mean/Norm | 日志有 `Using BF16 I/O kernels for Newton-Schulz iteration.`、NS 微测试 medium 误差 ~1%（high ~0.2%）即定位到优化器精度路径 |
 | 仅多卡异常 | 比较 collective 前后、切片顺序、分组、归约精度和通信重叠 | 转换到同一逻辑布局后再计算差异 |
 | 续训或 SFT 异常 | checkpoint 恢复、优化器及 RNG、模板和监督 token | 先比恢复后首批或同一模板下的有效 token |
 | RL 训推异常 | 同一 prompt 的 prefill 和 logprob，再查 rollout 采样、reward、KL、advantage、ratio | 对随机生成另做分布检验，不能用单条生成序列证明数值缺陷 |
