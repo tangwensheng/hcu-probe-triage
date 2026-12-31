@@ -16,6 +16,23 @@ def number(value):
         return None
 
 
+def nonfinite_stats(row):
+    """Raw summary fields only; a ratio alone can be infinite for zero reference."""
+    bad = {}
+    for side in ('NPU', 'Bench'):
+        for stat in ('l2norm', 'max', 'min', 'mean'):
+            key = f'{side} {stat}'
+            value = row.get(key)
+            if not value:
+                continue
+            try:
+                if not math.isfinite(float(value)):
+                    bad[key] = value
+            except (TypeError, ValueError):
+                continue
+    return bad
+
+
 def boolean_counts(shape, distance, top_k):
     # For binary data each mismatch contributes exactly 1 to squared distance.
     if distance is None or distance < 0:
@@ -45,6 +62,7 @@ def screen(path, match, top_k, limit):
     flags = Counter()
     examples = {}
     candidates = []
+    alerts = []
     csv.field_size_limit(16 * 1024 * 1024)
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
@@ -79,6 +97,9 @@ def screen(path, match, top_k, limit):
                 examples.setdefault(kind, [index, a, b, x, y])
                 continue
             item = {"record": index, "name": a, "shape": x, "result": row["Result"]}
+            bad = nonfinite_stats(row)
+            if bad:
+                alerts.append(dict(**item, fields=bad))
             if tensor:
                 item.update({k: number(row[k]) for k in ("Cosine", "MaxAbsErr", "EucDist")})
                 if dtype in ("torch.bool", "bool"):
@@ -92,6 +113,7 @@ def screen(path, match, top_k, limit):
             candidates.append((score, index, item))
     return {"file": str(path), "rows": sum(counts.values()), "signature_counts": counts,
             "probe_results": flags, "review_examples": examples,
+            "nonfinite_summary_rows": len(alerts), "nonfinite_examples": alerts[:limit],
             "sort_by": "lowest cosine" if tensor else "largest displayed relative norm difference",
             "candidates": [x[2] for x in sorted(candidates, key=lambda x: -x[0])[:limit]]}
 

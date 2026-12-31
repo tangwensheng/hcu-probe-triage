@@ -12,7 +12,9 @@ python scripts/compare_view.py stats.csv --target HCU --golden NV --threshold 1 
 
 统计表给出定向 L0 Tensor 配置草案，采用主调用及最多三个可配对子模块。单独使用时默认 rank 0、step 0，可传 `--rank 2 --step 3` 修改。核对真实调用、坐标和独立输出目录后再使用。已有 Tensor 优先复用，按需展开验证命令。已核实的 Router 可查看独立小样本 L1 配置，不能将空范围配置用于整网。页面不执行命令或提交训练。
 
-`*_modules.csv` 仅对应主表，`*_modules.json` 含各轮完整端口、原表记录号、参考表与源文件哈希。native_round.py 和 compare_round.py 会自动生成单轮视图。无 Module 行的纯 API 表仍走官方筛查。
+`*_modules.csv` 仅对应主表。同一前向调用按 input → parameters → output 相邻排列，保留两侧 Min/Max。方向列区分三类记录，端口列保留具体槽位或参数名。原表行号从 2 起（含表头，内嵌换行不另计）。参数不参与输入输出增长计算。`*_modules.json` 含各轮端口、参考表与源文件哈希。native_round.py 和 compare_round.py 会自动生成单轮视图。纯 API 表用 screen.json。
+
+即使官方标签为 pass，匹配参数的原始统计出现 NaN/Inf 时，先核对参数原值和上次写入。仅比值 Inf 不触发这条提示。`screen.json` 的 `nonfinite_summary_rows` 与 `nonfinite_examples` 不依赖常规有限误差排名；规划遇到该调用序号的非有限参数统计会返回 `inspect_nonfinite_first`，核对 `source.parameter_alerts`。页面配置是补证草案，不代表应自动重跑。
 
 统计表取 |‖A‖−‖B‖|/‖B‖，Tensor 表取 EucDist/Bench l2norm，均为 CSV 精度下的估计。主输入优先 0 或 hidden_states，主输出优先 0，否则仅用唯一浮点端口。增长用输出减输入的百分点。其他端口仍须逐项核实。零分母、重复键、异名、形状或类型不符、布尔输出、非有限及指标缺失不能据此排名。默认 1% 是提示阈值，验收要结合各端重复性。没有可比证据时不要宣布通过。
 

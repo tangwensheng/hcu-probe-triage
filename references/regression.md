@@ -8,9 +8,19 @@
 - `python -B tests/test_triage_boundaries.py`：错配、重复、任意置换和留出区损坏。参考 [Case2](cases/injected/case-02.md)，沿[真实边界](boundaries.md)核查投影输入之前的生产者。
 - 对照 [Case11](cases/injected/case-11.md) 与 [Case13](cases/injected/case-13.md)：能区分外层掩码被覆盖与局部和实际漏项。历史重放不计作新盲测。
 
-## v1.0.0-rc30 Newton-Schulz 精度与 K3 案例
+## v1.0.0-rc31 更新边界与非有限值
 
-在项目根目录执行 `python -B tests/test_triage_ns_precision.py -v`。脚本 `scripts/check_ns_precision.py` 用同一份固定输入跑 quintic Newton-Schulz 三种路径：fp64 参考、fp32（high）、bf16（medium，镜像 emerging_optimizers 的 `X.to(torch.bfloat16)` 分支），输出对 fp64 参考的 max/mean 误差、输出 md5 与逐 step md5；装有 emerging_optimizers 时额外跑其 `newton_schulz` 的 high/medium 对照。测试覆盖系数循环、bf16 路径误差不小于 fp32、逐 step md5 互不相同、非方阵转置与 CLI 非法参数返回 2。真实数据见 [REAL-004](cases/real/k3-muon-medium-bf16-ns.md)：Kimi-K3 8 卡 64k（2026-12-28）1024×1024 的 NS 输出相对 fp64 参考 max_rel HCU high 0.0024 / medium 0.0114、NV high 0.0014 / medium 0.0082，medium md5 两端不同（`625ed50862c2` vs `480391a087af`）；8 个真实权重形状 med_rel 0.0098–0.0146（HCU）/ 0.0098–0.0135（NV），high_rel 0.0015–0.0060。该差异在 step0/step1 的 L0 compare 中被前向/反向跨端 bf16 舍入差掩盖（med8_s1 与 high8_s1 视图几乎一致），只能靠微测试、step1 参数 Mean 差异（medium 多 32 个参数，`experts.linear_fc1`/`shared_experts.linear_fc2`）和源码定位；5 步 loss 影响同端 ≤0.024%、跨端 ≤0.014%。bf16 矩阵乘两端都是 fp32 累加（`[1,1e-3×1023]` 点积 2.015625 相同），差异是累加顺序的逐位舍入。
+失败样例：首步有限，第二步 loss 有限而 grad norm 为 nan，后续步缺 loss，跳步及 NaN 计数仍为 0。旧日志工具在第二步停止，模块视图略过了标记 pass、范数为 inf 的参数，容易只追下游反向。预期：
+
+- 失败日志保留首个异常、后续缺项与最后正常步，严格回归仍失败。缺项不补 0、不写作 NaN，不把失效组计入 loss 验收。
+- 可配对的异常参数与同一次调用的输入输出一起显示，提示核对初值或上次写入。区分非有限统计和张量本体；不把错配或零分母当作错误权重。
+- 算子复现用有精确答案的输入，区分同一对象、同一起始地址与同存储不同偏移；任何不符都不可通过。CPU 测试只验证程序，不计为硬件复测。
+
+运行 `python -B tests/test_triage_update.py -v`。现场复查按 [REAL-004](cases/real/k3-muon-medium-bf16-ns.md) 区分两批实验，先核实部署镜像和实际调用路径。
+
+## v1.0.0-rc30 Newton-Schulz 精度与 K3 案例（旧环境）
+
+运行 `python -B tests/test_triage_ns_precision.py -v` 检查固定输入、系数循环、转置、精度参考及 CLI。`check_ns_precision.py` 对照二维 NS 的 FP64、FP32 和 BF16 结果；逐轮摘要不同只表明数值不同。原来的 high / medium 五步训练都有限，不能代替目标镜像的逐头批量算子回归。旧数据与哈希见 [REAL-004 历史对照](cases/real/k3-muon-medium-bf16-ns.md)。
 
 ## v1.0.0-rc29 权重指纹与 K3 案例
 

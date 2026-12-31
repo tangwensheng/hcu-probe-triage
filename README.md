@@ -1,10 +1,10 @@
 # hcu-probe-triage
 
-用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc30**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。自动接入曾在指定 Bridge 版本真机验证，其他版本需重新核实。
+用于 NV 与 HCU 的训练精度递进排查，当前版本为 **v1.0.0-rc31**。可从训练日志、hcuprobe compare 表或原始张量开始，逐步缩小差异范围，设计同输入复现与单变量回归。已在单节点 8 HCU 的 GLM-5.3-Flash 减层模型上验证若干定点故障。自动接入曾在指定 Bridge 版本真机验证，其他版本需重新核实。
 
 ## 精度排查案例库
 
-[按阶段和症状查找](references/cases/README.md) · [真实案例：GLM-5.3-Flash](references/cases/real/glm53-flash-router.md) · [真实案例：Kimi-K3 fused CE 编译 NaN](references/cases/real/k3-fused-ce-compile.md) · [真实案例：Kimi-K3 权重初始化](references/cases/real/k3-weight-init-rng.md) · [真实案例：Kimi-K3 Muon medium bf16 NS](references/cases/real/k3-muon-medium-bf16-ns.md) · [人工注入目录](references/cases/injected/)
+[按阶段和症状查找](references/cases/README.md) · [真实案例：GLM-5.3-Flash](references/cases/real/glm53-flash-router.md) · [真实案例：Kimi-K3 fused CE 编译 NaN](references/cases/real/k3-fused-ce-compile.md) · [真实案例：Kimi-K3 权重初始化](references/cases/real/k3-weight-init-rng.md) · [真实案例：Kimi-K3 首次 Muon 更新后梯度 NaN](references/cases/real/k3-muon-medium-bf16-ns.md) · [人工注入目录](references/cases/injected/)
 
 真实故障（REAL-001 至 REAL-004）与 13 轮人工注入分区记录，含 12 个生效扰动和 1 个阴性对照。每页给出观测、关键边界、最小验证、恢复结果和限制。新问题先依据本轮证据提出假设，再查相似案例。独立盲测揭晓前跳过案例库和历史回归。
 
@@ -67,7 +67,11 @@ python -B tests/triage_blind.py --seed 71198552191763 --out runs/blind01
 
 这些测试衡量已采集边界上的定位能力。通信仅模拟布局重排，checkpoint 仅模拟内存状态回读，未覆盖真实分布式通信、硬件内核及双端自动采集全流程。
 
-## rc30
+## rc31
+
+补充 REAL-004 目标镜像复测与 REAL-003 的 8 卡复核。先区分首步异常与更新后异常，再查上一次写入。日志异常时保留逐步缺项及非有限指标；模块表把参数与同一调用的输入输出并排，发现异常参数统计时暂停自动向下游规划。新增 `scripts/repro_baddbmm.py` 复核特定 BF16 批量运算的同址、复制、恢复、视图与偏移条件。旧镜像的二维精度实验不能排除目标环境的错误。
+
+## rc30（历史精度对照）
 
 新增 REAL-004（Kimi-K3 `--muon-fp32-matmul-prec medium` 让 Muon Newton-Schulz 走 bf16，NS 相对 fp64 参考的误差放大约 5 倍，两端 NS 输出 md5 不同）与 `scripts/check_ns_precision.py`：用固定输入跑 fp64 参考 / fp32(high) / bf16(medium) 三种 NS，输出误差、md5 与逐 step md5。通用手册补充优化器内部精度（medium→bf16 NS）的排查路径：前向/反向统计一致、loss 只在首次更新后分开时查 `--muon-fp32-matmul-prec` 与日志关键字；标准 L0 compare 可能被跨端 bf16 舍入差掩盖，step1 参数 Max/Min 指纹在 lr 小时不敏感，需看 Mean/Norm。
 

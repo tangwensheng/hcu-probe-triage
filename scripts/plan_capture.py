@@ -10,7 +10,10 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
+from screen_compare import nonfinite_stats
+
 PAIR = re.compile(r"(Module\..+\.forward\.(\d+))\.(input|output)\.0$")
+PARAM = re.compile(r"(Module\..+\.forward\.(\d+))\.parameters\..+$")
 REQUIRED = {"Result"} | {
     f"{side} {key}"
     for side in ("NPU", "Bench")
@@ -43,6 +46,7 @@ def read_table(path, call):
     examples = {}
     invalid = set()
     nonfinite = []
+    parameter_alerts = []
     seen = set()
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
@@ -61,6 +65,7 @@ def read_table(path, call):
             name = r["NPU Name"]
             sig = (r["NPU Tensor Shape"], r["NPU Dtype"])
             match = PAIR.fullmatch(name)
+            param = PARAM.fullmatch(name)
             if match:
                 seen.add(match[1])
             if r["Bench Name"] in ("", "N/A") or name in ("", "N/A"):
@@ -69,6 +74,11 @@ def read_table(path, call):
                 reason = "mapping"
             elif sig != (r["Bench Tensor Shape"], r["Bench Dtype"]):
                 reason = "shape_or_dtype"
+            elif (param and int(param[2]) == call and "float" in sig[1]
+                  and sig[0] not in ("", "[]", "N/A") and (bad := nonfinite_stats(r))):
+                nonfinite.append(i)
+                parameter_alerts.append(dict(record=i, name=name, fields=bad))
+                reason = "nonfinite_parameter_summary"
             elif not match or int(match[2]) != call:
                 reason = "outside_primary_slots"
             elif "float" not in sig[1] or sig[0] in ("", "[]", "N/A"):
@@ -116,6 +126,7 @@ def read_table(path, call):
         "example_records": examples,
         "complete_pairs": len(valid),
         "nonfinite_records": nonfinite[:10],
+        "parameter_alerts": parameter_alerts[:10],
     }
     return valid, meta, seen
 

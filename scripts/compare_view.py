@@ -8,7 +8,9 @@ import hashlib
 import json
 from pathlib import Path
 
-CALL = re.compile(r"^(Module\..+?)\.(forward|backward)\.(\d+)\.(input|output)\.(.+)$")
+from screen_compare import nonfinite_stats
+
+CALL = re.compile(r"^(Module\..+?)\.(forward|backward)\.(\d+)\.(input|output|parameters)\.(.+)$")
 CORE = re.compile(
     r"Embedding$|Attention$|Layer$|MLP$|Router$|GroupedLinear$|Stack$|Model$|\.output_layer\.",
     re.I,
@@ -46,6 +48,8 @@ def read(path, threshold):
             if not match:
                 continue
             base, direction, index, io, port = match.groups()
+            if io == "parameters" and direction != "forward":
+                continue
             shapes = [r[s + " Tensor Shape"] for s in ("NPU", "Bench")]
             if all(x in EMPTY or x == "[]" for x in shapes):
                 continue
@@ -62,7 +66,7 @@ def read(path, threshold):
                 status = "形状不同"
             elif dtypes[0] != dtypes[1]:
                 status = "类型不同"
-            elif any(x.lower() in {"nan", "inf", "-inf", "+inf"} for x in norms):
+            elif nonfinite_stats(r):
                 status = "非有限"
             elif a is None or b is None:
                 status = "无范数"
@@ -88,6 +92,7 @@ def read(path, threshold):
                     shapes=shapes,
                     dtypes=dtypes,
                     norms=norms,
+                    extrema=[[r.get(s + " min"), r.get(s + " max")] for s in ("NPU", "Bench")],
                     delta=delta,
                     status=status,
                     cos=cos,
@@ -216,12 +221,15 @@ def analyze(path, threshold=1, deps=None):
         a, b = [i["error"] if i else None for i in main]
         gain = None if a is None or b is None else b - a
         nonfinite = any(i["status"] == "非有限" for i in items)
-        if nonfinite:
-            action = "先查非有限"
-        elif call in deferred:
+        suspect = any(i["io"] == "parameters" and i["status"] == "非有限" for i in items)
+        if call in deferred:
             action = "暂缓下游"
         elif call in confirmed:
             action = "深入已核实边界"
+        elif suspect:
+            action = "核对参数写入"
+        elif nonfinite:
+            action = "先查非有限"
         elif a is not None and a > threshold:
             action = "追上游输入"
         elif gain is None:
@@ -248,7 +256,7 @@ def analyze(path, threshold=1, deps=None):
                 deferred_by=deferred.get(call, []),
             )
         )
-    order = ["先查非有限", "深入已核实边界", "核验输出", "补采 Tensor", "追上游输入"]
+    order = ["深入已核实边界", "核对参数写入", "先查非有限", "核验输出", "补采 Tensor", "追上游输入"]
     candidates = sorted(
         (m for m in modules if m["action"] in order),
         key=lambda m: (order.index(m["action"]), -(m["gain"] or 0)),
@@ -293,10 +301,12 @@ def write_csv(path, report):
                 "主端口增长(百分点)",
                 "建议",
                 "MaxAbsErr",
+                "NPU Min", "NPU Max", "Bench Min", "Bench Max",
             ]
         )
+        order = {"input": 0, "parameters": 1, "output": 2}
         for m in report["modules"]:
-            for i in sorted(m["items"], key=lambda x: x["io"]):
+            for i in sorted(m["items"], key=lambda x: order[x["io"]]):
                 row = [
                     m["layer"],
                     m["call"],
@@ -316,6 +326,7 @@ def write_csv(path, report):
                     m["gain"],
                     m["action"],
                     i["maximum"],
+                    *i["extrema"][0], *i["extrema"][1],
                 ]
                 w.writerow(
                     [

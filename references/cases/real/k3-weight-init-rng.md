@@ -5,7 +5,7 @@
 两端同配置同 seed，HCU 与 NV 训练 loss 从第 1 步就相差约 0.05（0.35%），第 5 步仍有 0.51%，但 grad norm 几乎一致。
 根因不是算子数值 bug，而是两端初始权重不同：CUDA RNG 的 `normal_`/`randn` 流在 HCU（80 SM，torch 2.13.0）与
 A800（108 SM，torch 2.14.0a0）上不可复现，且 GDN/KDA 初始化硬编码走了 CUDA RNG。
-把初始化全部改到 CPU RNG 后两端参数逐位一致，代理配置的 loss 差降到 0.00037%。
+统一用 CPU RNG 初始化后，两端采到的参数统计指纹一致。4 卡代理配置首步 loss 相对差为 0.00037%；8 卡原配置 5 步相对差为 0.00134%–0.03618%。指纹只覆盖 dtype、shape、Max、Min，不能证明每个参数元素逐位一致。
 
 ## 主证据：2026-12-25 至 28 日
 
@@ -38,7 +38,7 @@ A800（108 SM，torch 2.14.0a0）上不可复现，且 GDN/KDA 初始化硬编�
 - `megatron/core/ssm/gated_delta_net/common.py` 的 GDN/KDA 初始化硬编码 CUDA 设备与 `get_cuda_rng_tracker()`
   （conv1d 默认 kaiming、`dt_bias` 的 `torch.rand`、`A_log` 的 `uniform_`），即使 `use_cpu_initialization=True`
   也不走 CPU RNG；这是 `dt_bias`/`A_log` 两个小张量也与 NV 不同的原因。
-- mock-data 由 numpy 固定种子生成，两端一致；差异全部来自权重。
+- 本次使用固定种子生成的 mock-data。初始化对照支持初始权重差异是固定偏移的主要来源，不能据此解释所有残余误差。
 
 ## 开关与验证
 
@@ -65,7 +65,21 @@ conv1d weight/bias、`dt_bias`、`A_log` 按同公式在 CPU 抽样后 `copy_` �
   （HCU `[..,128]` vs NV `[..,192]`，NV 的 TE 在 DotProductAttention 内 pad 再 trim，源码两端一致，属 TE 版本差异）；
   16 条 `Triton.kda_gate_bwd_kernel.*.forward.input.dg` dtype 差（fp32 vs bf16，fla 0.5.2 vs 0.6.0 内部入参）。
 
-未验证范围：原 8 卡 64k 配置加 `K3_USE_CPU_INIT=1` 的复跑（当时两端 GPU 被其他用户占用，脚本已备）。
+## 补测：2026-12-28，8 卡 64K 原配置
+
+两端均为 TP4、CP2、PP1、EP8、ETP1，序列 65536，GBS 16、MBS 1。保留 `K3_DISABLE_CE_COMPILE=1`，在此基础上启用 `K3_USE_CPU_INIT=1`。以下只比较 `shared_w` 组，和 [REAL-004](k3-muon-medium-bf16-ns.md) 的独立 high/medium 对照分开。
+
+| 训练步 | HCU loss | NV loss | 相对差（以 NV 为基准） | HCU / NV grad norm |
+|---:|---:|---:|---:|---:|
+| 1 | 13.45362 | 13.45344 | 0.00134% | 8.295 / 8.295 |
+| 2 | 12.90485 | 12.90537 | 0.00403% | 8.343 / 8.342 |
+| 3 | 11.64059 | 11.64413 | 0.03040% | 8.372 / 8.372 |
+| 4 | 10.52803 | 10.53184 | 0.03618% | 8.426 / 8.426 |
+| 5 | 9.85725 | 9.859456 | 0.02237% | 8.284 / 8.284 |
+
+5 步都有限且无跳步。按日志打印值复算，loss 平均绝对差 0.0020512，grad norm 最大绝对差 0.001。原来从首步起约 0.05 的固定偏移已明显缩小。没有验证长期收敛。
+
+step 0 的 8 个 rank 每个有 1552 条参数记录，两端按相同 rank 核对统计指纹均匹配。不要与 EP4 代理组的 2448 条直接配对。rank 0 官方 Compare 共 43424 行，40398 pass、3025 error、1 warning；其中还存在未配对及形状或类型不同的记录。不能把所有 error 都计作独立故障，也不能用 loss 接近代替对剩余差异的核查。
 
 ## 用自己的数据复核
 
@@ -88,3 +102,6 @@ python scripts/check_init_weights.py "$HCU/step0/rank0/dump.json" "$NV/step0/ran
 - NV loss 行：`0bbb4383f3af682bb4819e6185ef73d278c1e419aa08fd139c5966ef254ef485`
 - compare 摘要：`1e12bc4abceb191d8463108dcc2da45e273788014126a73c800741294e54d8da`
 - 首差模块列表：`f47b170848a10cf781547bed43e0c9049ced7052fca9d24a6038914b8db9f6ab`
+- 8 卡补测记录：`77e2bccf228234aa2e4c09dd05c4538455c6cdeb0da8cba58ba7c4bbde5cdd92`
+- 8 卡 Compare 筛查摘要：`04453cda19090d609e065552768fbc3d59b4f3c348783e153970391c987409a0`
+- 8 卡逐步数据：取 REAL-004 归档的 HCU、NV 运行记录中各自的 `k3_shared_w_*_8gpu` 段。

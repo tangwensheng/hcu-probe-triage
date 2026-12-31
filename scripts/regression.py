@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 
-def read(path):
+def inspect_log(path):
     data = path.read_bytes()
     rows = {}
     keys = [
@@ -24,12 +24,13 @@ def read(path):
     ]
     cfg = {}
     total = None
-    for line in data.decode(errors="replace").splitlines():
+    issues = []
+    for line_no, line in enumerate(data.decode(errors="replace").splitlines(), 1):
         setting = re.fullmatch(r"\s+(\w+):\s*([^ ()]+)\s*", line)
         if setting:
             cfg.setdefault(setting[1], set()).add(setting[2])
         m = re.search(r"\biteration\s+(\d+)\s*/\s*(\d+)\s*\|", line)
-        if not m or "lm loss:" not in line:
+        if not m:
             continue
         step, end = map(int, m.groups())
         if step != len(rows) + 1 or total not in (None, end):
@@ -37,22 +38,45 @@ def read(path):
         total = end
         fields = {
             k.strip(): v.strip()
-            for k, v in re.findall(r"\|\s*([^|:]+):\s*([^|]+)", line)
+            for k, v in re.findall(r"\|\s*([^|:]+):\s*([^|]*)", line)
         }
-        for k in keys:
-            if k not in fields or not math.isfinite(float(fields[k])):
-                raise ValueError(f"{path} step {step} missing/nonfinite {k}")
-        row = [float(fields[k]) for k in keys]
-        if any(row[-2:]):
-            raise ValueError(f"{path} skipped/NaN iteration at {step}")
+        row = []
+        problems = {}
+        for key in keys:
+            value = fields.get(key, "")
+            try:
+                number = float(value)
+            except ValueError:
+                problems[key] = "invalid" if value else "missing"
+                number = None
+            else:
+                if not math.isfinite(number):
+                    problems[key] = "nonfinite"
+                elif key in keys[-2:] and number:
+                    problems[key] = "nonzero_counter"
+            row.append(number)
+        if problems:
+            issues.append(dict(step=step, line=line_no, problems=problems,
+                               values={k: fields.get(k) for k in keys}))
         rows[step] = row
-    if not rows or len(rows) != total:
+    if not issues and (not rows or len(rows) != total):
         raise ValueError(f"{path} incomplete training window {len(rows)}/{total}")
-    return (
+    result = (
         rows,
         hashlib.sha256(data).hexdigest(),
         {k: sorted(v) for k, v in cfg.items()},
     )
+    return result, dict(file=str(path), sha256=result[1], expected=total,
+                        observed=len(rows), issues=issues)
+
+
+def read(path):
+    """Automation must never advance on incomplete or nonfinite metrics."""
+    result, audit = inspect_log(path)
+    if audit['issues']:
+        first = audit['issues'][0]
+        raise ValueError(f"{path} step {first['step']} invalid metrics: {first['problems']}")
+    return result
 
 
 def evidence(paths, hashes, key):
@@ -102,7 +126,26 @@ def main():
         p.error("Use a finite nonnegative loss tolerance")
     paths = [a.golden, a.target] + (a.aba or [])
     names = ["golden", "A", "B", "restored"][: len(paths)]
-    parsed = [read(f) for f in paths]
+    parsed = []
+    audits = {}
+    for name, path in zip(names, paths):
+        result, audit = inspect_log(path)
+        parsed.append(result)
+        if audit['issues']:
+            first = audit['issues'][0]['step']
+            audit['first_issue_step'] = first
+            audit['last_clean_step_before_issue'] = first - 1 if first > 1 else None
+            audits[name] = audit
+    if audits:
+        # Separate artifact: not a successful regression/report.json for downstream tools.
+        a.out.mkdir(parents=True)
+        dest = a.out / 'metric_issues.json'
+        dest.write_text(json.dumps(audits, ensure_ascii=False, indent=2, allow_nan=False),
+                        encoding='utf-8')
+        for name, audit in audits.items():
+            first = audit['issues'][0]
+            print(f"{name} step {first['step']}: {first['problems']}; see {dest}", file=sys.stderr)
+        return 1
     rows, hashes, configs = zip(*parsed)
     if any(list(t) != list(rows[0]) for t in rows):
         p.error("Different step ranges")

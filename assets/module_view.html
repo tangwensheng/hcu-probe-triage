@@ -46,9 +46,9 @@ dialog{border:1px solid #ccdbe3;border-radius:13px;width:min(750px,95%);color:in
 <script>
 const $=id=>document.getElementById(id), put=(id,x)=>$(id).textContent=x
 const {rounds,target,golden,reference}=JSON.parse($('payload').textContent)
-const fmt=x=>x==null||!Number.isFinite(+x)?'—':String(+Number(x).toPrecision(5))
+const fmt=x=>x==null||!Number.isFinite(+x)?'—':Math.abs(+x)>=1e6?Number(x).toExponential(4):String(+Number(x).toPrecision(5))
 const pct=x=>x==null?'—':Number(x.toFixed(2))===0&&x>0?'<0.01%':Number(x.toFixed(2))+'%'
-const name=m=>(m.layer==null?'':'L'+m.layer+' · ')+m.short.split('.').pop()+(m.direction==='backward'?' 反向':'')+(m.index==='0'?'':' #'+m.index)
+const name=m=>(m.layer==null?'':'L'+m.layer+' · ')+m.short.split('.').slice(m.action==='核对参数写入'?-2:-1).join('.')+(m.direction==='backward'?' 反向':'')+(m.index==='0'?'':' #'+m.index)
 const port=(m,n)=>m?.items.find(i=>i.row===m.ports[n])
 const norm=(m,n)=>port(m,n)?.norms.map(fmt).join(' / ')||'—'
 const metric=r=>r.tensor?'相对 L2':'范数差'
@@ -118,7 +118,12 @@ function show(k,focus){
  const out=port(m,1),cos=out?.cos
  const hint=m.items.find(i=>i.io==='output'&&i.port==='1'&&i.dtypes[0].includes('bool'))
  const reasons=[]
- if(input)reasons.push('输入已经超限，先查上游。')
+ const weight=m.items.find(i=>i.io==='parameters'&&i.status==='非有限')
+ if(weight){
+ const peaks=weight.extrema.map(pair=>pair.every(v=>v!=null&&v.trim()!==''&&Number.isFinite(+v))?fmt(Math.max(...pair.map(Math.abs))):'—')
+ reasons.push('参数 '+weight.port+' 统计非有限，L2：'+weight.norms.join(' / ')+'。最大绝对值：'+peaks.join(' / ')+'。原表第 '+weight.row+' 行（含表头），Result='+weight.result+'。')
+ }
+ else if(input)reasons.push('输入已经超限，先查上游。')
  else if(m.action==='先查非有限')reasons.push('发现非有限值，先定位首次出现的位置。')
  else if(r.tensor&&fmt(cos)!=='—')reasons.push('输出 Cosine '+fmt(cos)+(hint&&fmt(hint.cos)!=='—'?'，布尔输出 '+fmt(hint.cos):'')+'。')
  else if(out)reasons.push('输出 L2　'+norm(m,1)+'。')
@@ -134,7 +139,8 @@ function show(k,focus){
  if(input){
  put('advice','核对前一模块的输出和本模块的输入。先确认同一步、同一微批与并行坐标，再决定补采范围。');config();return
  }
- if(m.action==='先查非有限')put('advice','先核对输入和参数，再对比首次出现 NaN 或 Inf 的端口。')
+ if(weight)put('advice','先核对参数原值和范数归约。'+(r.step>0?'与上一步同一权重比较，再查上次更新或加载。':'核对初始权重、加载和恢复状态。'))
+ else if(m.action==='先查非有限')put('advice','先核对输入和参数，再对比首次出现 NaN 或 Inf 的端口。')
  else if(r.tensor)put('advice',router?(confirmed?'用相同 logits 和 bias 重放融合与非融合路径，核对概率和专家选择。':'复用当前输入和权重重放路由，核对概率与专家选择。若仍异常，再查融合入口。'):'固定输入和权重，重放本模块并比较输出，优先核对首个超限端口。')
  else put('advice',/MoELayer$/.test(m.short)?'对比路由器与共享专家的真实输出，先看路由概率和专家选择。':'定向采集模块输入、权重及输出，核对误差是否在模块内部放大。')
  if(!r.tensor&&!confirmed){

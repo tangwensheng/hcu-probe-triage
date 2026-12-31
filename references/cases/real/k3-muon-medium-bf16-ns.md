@@ -1,68 +1,99 @@
-# REAL-004 · Kimi-K3：`--muon-fp32-matmul-prec medium` 让 Muon Newton-Schulz 走 bf16，NS 误差放大约 5 倍
+# REAL-004 · Kimi-K3：首步 Muon 更新异常，第二步梯度范数 NaN
 
-[案例索引](../README.md) · 真实故障 · 训练更新 / 优化器 · **fp64 参考的 NS 微测试 + 源码路径 + step1 参数 Mean 差异**
+[案例索引](../README.md) · 真实故障 · 优化器更新 → 下一步前向 → 反向 · 2026-12-30 复测
 
-把 `--muon-fp32-matmul-prec` 从 `high` 改成 `medium`，可复现一个 bf16 精度问题：emerging_optimizers 0.5.0 的
-`newton_schulz()` 在 `torch.get_float32_matmul_precision() == "medium"` 时显式把归一化后的输入转成 bf16，
-5 步 quintic NS（`@`/`addmm`）全程 bf16、每步结果舍入到 bf16，再转回 fp32。NS 输出相对 fp64 参考的 max rel 误差
-从 high 的 ~0.2% 放大到 ~1%（两端一致）；两端 bf16 GEMM 累加顺序不同，medium 下 NS 输出在 HCU/NV 间 md5 全不同。
-5 步训练 loss 的可见影响 ≤0.024%（同端 medium vs high），无 NaN；这不是平台 bug，是同配置对比应保持 `high` 的原因。
+**结论限于目标镜像及已测调用。** 在第 0 层 KDA 输入投影的逐头 Newton–Schulz（NS）迭代中，特定 BF16 批量矩阵运算的两个乘数起始地址相同，结果错误但仍有限。错误经迭代放大后写入权重，第二步才出现梯度 NaN。证据未区分 PyTorch、底层库和设备内核的责任。旧镜像的精度实验保留在文末，不能用它排除本次问题。
 
-## 主证据：2026-12-28 至 29 日
+## 运行分组与可比性
 
-前置 [REAL-002](k3-fused-ce-compile.md) `K3_DISABLE_CE_COMPILE=1`、[REAL-003](k3-weight-init-rng.md)
-`K3_USE_CPU_INIT=1`。模型配置同 REAL-002（2 层 `KE+E`，TP4 CP2 EP8，seq 65536，hidden 7168，112 experts topk16，
-seed 20261010，mock-data，bf16，Muon）。probe 公共脚本第 194 行改为
-`--muon-fp32-matmul-prec ${K3_MUON_PREC:-high}`（默认 high；`train_kimik3_large_common.sh` 仍 `high`），
-运行设 `K3_MUON_PREC=medium`。日志：`muon_fp32_matmul_prec ........................... medium` 与
-`Using BF16 I/O kernels for Newton-Schulz iteration.`（high 运行 0 次）。
+- 目标 HCU BW 镜像 `megatron0192-ci:811-torch213-te219-test`，ID 前缀 `13c60cea344e`；PyTorch 2.13.0。NV A800 为 2.14.0a0。Megatron-Core 0.21.0、Emerging Optimizers 0.5.0、Probe 26.2.0+hcu.0.2.0（分发包不同）。8 卡，序列 65536，TP4 CP2 EP8 PP1，GBS16 MBS1，BF16，mock，seed 20261010，5 步。
+- 沿用 [REAL-002](k3-fused-ce-compile.md) 的 CE eager 和 [REAL-003](k3-weight-init-rng.md) 的 CPU 初始化。跨端实际输入 2560/2560 份指纹一致，初始参数只对齐 808/824 份，A_log、dt_bias 共 16 份不同。跨端曲线只描述现象。HCU 回退与最小干预组 824 份初始参数、2560 份输入、并行坐标、学习率及累计样本对齐，优先做同端因果验证。
 
-| 证据 | 实测（HCU / NV） | 为什么继续查这里 |
+## 1. 第一轮 Probe 之前就能缩小时间范围
+
+| 关 Probe | 首步 loss / grad norm | 第二步 loss / grad norm |
 |---|---|---|
-| NS 对 fp64 参考（1024×1024 fp32，quintic 5 步，`scripts/check_ns_precision.py`） | HCU high max_rel 0.0024 / **medium 0.0114**；NV high 0.0014 / **medium 0.0082**；medium 输出 md5 `625ed50862c2` vs `480391a087af`（high `bdc42c10cffb` vs `6314f3e452c3`） | medium 误差是 high 的 4.8 倍；两端 medium 输出不同 |
-| NS 逐 step（medium bf16） | HCU md5 `98cdd40fff7e`→…→`39c0bdb143ad`，sum −2.0381/−7.4861/−8.9511/−14.8163/−11.2643；NV `9918603b7668`→…→`02af88a6898b`，sum −2.0380/−7.4866/−8.9436/−14.8066/−11.2770 | 第 0 步（`A = X @ X.mT`）起两端就不同 |
-| 8 个真实权重形状（9216×7168、6144×3584、3584×3072、3072×7168、7168×1536、4608×1536、6144×512、128×7168） | med_rel 0.0098–0.0146（HCU）/ 0.0098–0.0135（NV）；high_rel 0.0015–0.0060；medium md5 两端全不同，sum 差 ~0.3%（high ~0.02%） | 所有 Muon 矩阵形状都受影响，非特定形状 |
-| bf16 GEMM 本身 | `[1, 1e-3×1023]` bf16 点积两端都 2.015625（fp32 累加）；K=8192 bf16 vs fp64 mean 0.1015（HCU）/ 0.1623（NV）；7168×9216 `X@X.T` rel 0.0033/0.0034 | 两端都是正常 fp32 累加，差异是累加顺序/分块的逐位舍入 |
-| 8 卡 64k 5 步 loss（`K3_DISABLE_CE_COMPILE=1 K3_USE_CPU_INIT=1`） | HCU high 13.45363→9.857338，med 13.45362→9.859295；NV high 13.45344→9.859489，med 13.45344→9.859007；grad norm 四组一致 | 同端 medium vs high ≤0.024%（HCU 略升、NV 略降）；跨端 medium ≤0.014%，小于 high 跨端 0.02%–0.04% |
-| 4 卡 16k 代理 5 步 | HCU high 10.00166 vs med 10.00348（+0.018%）；NV high 10.00896 vs med 10.00870（−0.003%） | 与 8 卡一致 |
-| step0/step1 参数指纹（dtype/shape/Max/Min MD5，1552 条） | step0 四组都 `7be32b7f…`；step1 HCU med = HCU high = `f4b3ed8a…`；NV med `e569466e…` vs high `11eff5bb…`；跨端 step1 medium/high 都 80/1552 不同（64 `pseudo_query` + 16 `A_log`，1 ulp） | lr=1e-5 时 1 步更新量 < bf16 ulp，Max/Min 指纹看不到 medium 差异 |
-| step1 Max/Min/Mean/Norm 比较 | 排除 pseudo_query 后 medium 144 / high 112 个参数不同；medium 多出的 32 个全是 Mean 差异：`experts.linear_fc1` 16 个 `weight6`、`shared_experts.linear_fc2` 16 个 `weight`；bf16 权重 Max/Min/Norm 相同 | medium 的 bf16 NS 差异最先体现在这几组大权重 |
-| 官方 compare + skill 视图（step1 rank0，HCU vs NV） | med8_s1 与 high8_s1 几乎一致：screen pass 40325/40425、error 3096/2996；modules review 都是 4 条（`layers.0...f_a_proj.TELinear.backward.0/1/2`、`f_b_proj...backward.2`）；plan selected 都是 `layers.3...TopKRouter.forward.0`（gain 0.0013pp） | 标准 L0 compare 区分不出 medium/high：bf16 NS 差异被前向/反向跨端 bf16 舍入差掩盖 |
+| HCU medium，base01 | 13.45363 / 8.295 | 13.41818 / NaN |
+| NV medium，base02 | 13.45344 / 8.295 | 12.90479 / 8.342 |
 
-机制：
-- `megatron/core/optimizer/layer_sharded_muon.py:873/886`、`emerging_optimizers.py:610/831` 用
-  `eo_utils.fp32_matmul_precision(self.fp32_matmul_prec)` 包住 NS；emerging_optimizers 0.5.0
-  `muon_utils.py:265-285` 在 `torch.get_float32_matmul_precision() == "medium"` 时
-  `X = X.to(torch.bfloat16)` → 5 步 `newton_schulz_step`（`A = X @ X.mT`、`B = addmm(A, A, A, alpha=c, beta=b)`、
-  `X = addmm(X, B, X, alpha=1.0, beta=a)`，均 bf16，结果每步舍入 bf16）→ `X.to(torch.float32)`。
-- `torch.set_float32_matmul_precision` 本身两端 high 与 medium 结果相同（HCU high/medium maxdiff vs highest 都 0.2617，
-  NV 都 0.0988）；差异完全来自显式 bf16 分支。`--muon-use-syrk` 默认 False，未走 Triton SYRK。
-- Megatron `docs/developer/tensor-parallel-muon.md` 写明 medium 会把 NS 输入转 BF16，诊断更新精度用 highest。
-- 正交性：1024×1024 `mean|sv−1|` fp64ref 0.04337 / high 0.04346 / medium 0.04352，`||YᵀY−I||_F/√n` 0.17011/0.17030/0.17016
-  （两端一致）——NS 收敛几乎不受影响，误差是元素级 ~1%。
+首步打印接近，不能证明梯度逐元素一致。第二步前向已偏，先怀疑首步梯度生成至更新写回。竞争解释包括第二批输入不同、首步某个局部梯度已错、第二步独立反向或归约异常。第 3–5 步缺 loss 字段，不能报成 loss NaN。退出码、跳步和 NaN 计数均为 0，不能代替逐步核验。
 
-## 结论与建议
+## 2. 为什么试 highest，为什么不能到这里就停
 
-- 非平台 bug；medium 是有意的 bf16 NS 路径（约 1% NS 误差 + 两端 Muon 更新的 bf16 GEMM 舍入差）。
-- HCU/NV 同配置对比保持原脚本 `--muon-fp32-matmul-prec high`；诊断更新精度用 `highest`。
-- 标准 L0 statistics compare 在 step 0/1 区分不出 medium/high，定位靠 fp64 参考的 NS 微测试、step1 参数 Mean 差异与源码。
-- 未验证：更长时间（>5 步）的累积效应；`--muon-use-syrk` Triton SYRK 路径（默认关）。
+1. 原始 medium 的 L0 statistics：rank 0、4，step 0、1（训练第 1、2 步），全部微批。首步 overflow_check 无命中；第二步 rank 0 的 KimiDeltaAttention.backward.0 输入有限、输出 NaN，rank 4 的 Q/K 归一化反向也有异常，部分实参达 10²¹–10²³。反向可能读到了异常前向保存值。关 Probe 仍复现。
+2. 当时已有优化器精度排查经验。日志出现 `Using BF16 I/O kernels for Newton-Schulz iteration.`，现场 Megatron 的 `core/optimizer/emerging_optimizers.py:610,831` 把精度参数传入 NS；`training/arguments.py:3598–3603` 明示 highest 保留完整 FP32。确认实际参数后，预先写下预测：若该路径相关，首步边界应接近，第二步异常应消失；否则回查更新前梯度、其他状态、反向和归约。
+3. 同端保持 L0 不变，仅把 `--muon-fp32-matmul-prec medium` 改为 `highest`（不是 high）。high01 正常后才做 medium / highest Compare。**选择开关依据是日志、代码和可证伪的假设；Compare 用来验证，不会凭空推荐参数。**
 
-## 用自己的数据复核
+### 两次读取之间，谁写了权重？
 
-在 Skill 根目录执行。脚本用同一份固定输入跑 fp64 参考 / fp32(high) / bf16(medium，镜像 emerging_optimizers
-medium 分支) 三种 NS，输出对 fp64 参考的 max/mean 误差、输出 md5 和逐 step md5；若装有 emerging_optimizers
-会额外跑其 `newton_schulz` 的 high/medium 对照。
+HCU l001 对 high01，step 1、rank 0、首个 `self_attention.in_proj` 前向调用。取 max(abs(Min), abs(Max))。下列编号与 boundary.csv 的 record 和 Skill 的原表行号一致，表头算第 1 行，内嵌换行不另计。
 
-```bash
-python scripts/check_ns_precision.py --shape 1024x1024 --device cuda
-python scripts/check_ns_precision.py --shape 64x64 --device cpu      # 无 GPU 时的冒烟检查
-```
+| 记录 | 端口 | medium | highest | 判断 |
+|---:|---|---:|---:|---|
+| 15 | 输入 | 5.53125 | 5.53125 | 输入统计接近，不能认定位级相同 |
+| 16 | 权重 | 5.246 × 10¹⁹ | 0.11426 | 读取时已异常，Result=pass，NormRelativeErr=inf |
+| 17 | 输出 | 9.334 × 10²¹ | 9.5625 | 传播至前向，暂缓追下游反向 |
 
-若目标训练里出现"前向/反向统计与另一端一致、loss 只在第一次优化器更新后才分开"或"换优化器精度开关后 loss 曲线变化"，
-先查优化器内部精度开关：Muon 的 `--muon-fp32-matmul-prec`（medium→bf16 NS、high→fp32/TF32、highest→fp32），
-以及日志里是否出现 `Using BF16 I/O kernels for Newton-Schulz iteration.`；再用 fp64 参考微测试量化 NS 误差。
-`tests/test_triage_ns_precision.py` 覆盖脚本的 fp64 参考、bf16 误差大于 fp32、非方阵转置和 CLI 行为。
+step 0 权重峰值均为 0.11426。rank 4 也有同样放大。先查首步 optimizer.step；范数溢出不等于原元素已非有限。换档覆盖多个计算，不能据此把问题定为 BF16 舍入。
+
+## 3. 先分项替换，再用精确答案验证
+
+在相同合成输入上逐项以逐头计算替代批量运算。HCU 原输出峰值 4.685×10²¹；只换 G=WWᵀ 仍为 6.161×10²¹，只换末项 W′=aW+PW 仍为 5.866×10²¹；只换 P=bG+cG² 恢复到 0.066895，和 NV 同量级。该项调用 `torch.baddbmm(G, G, G, alpha=c, beta=b)`。第一个 G 是加数，后两个是乘数。
+
+令 G 为两份 128 阶单位矩阵，−3I+2I² 必须逐元素等于 −I。原调用 → 只把第三个参数换为 G.clone() → 恢复原调用，HCU 错误元素数 378 → 0 → 384，NV 均为 0。扩展实验中，不同对象同起始地址仍错，同存储不同偏移正常。HCU 同址 18/18 次错、异址 0/12，NV 0/30。并非所有形状均复现。错误数可能变化，判据是与精确答案是否一致。
+
+在 Skill 根目录、选定的可用设备上复核。以下程序是根据案例提炼的回归工具，包含额外的 view 与 offset 对照，次数和顺序与历史实验分开统计。
+
+~~~bash
+python scripts/repro_baddbmm.py --device cuda --batch 2 --size 128 --repeats 3
+python scripts/repro_baddbmm.py --device cuda --batch 72 --size 128 --repeats 3
+~~~
+
+所有条件 different=0 才通过；若异址也错，不能归纳成同址特有。CPU 仅可冒烟验证。闭式测试通过也不能排除其他布局、系数或训练环境问题。
+
+## 4. 单卡算错如何联系到训练
+
+通过 Megatron 的 tensor_metric_observer 在首步更新前进入 Probe，使用公开接口 `debugger.register_custom_api(TensorParallelMuon, "_orthogonalize_split_qkv", "Muon")`，结束后 stop 并 restore_custom_api。先核对当前版本的实际函数和注册结果。仅写 JSON 不能注册 API；每组换新目录。
+
+~~~json
+{
+  "task": "tensor", "level": "L1", "rank": [0], "step": [0],
+  "async_dump": false, "extra_info": true, "dump_path": "./fresh_muon_step0",
+  "tensor": {"scope": [], "list": ["_orthogonalize_split_qkv"], "data_mode": ["all"]}
+}
+~~~
+
+- **对照变了**：opt01 和 alias01 都是 HCU medium；后者只让目标 BF16、[72,128,128]、三实参同一对象的 baddbmm 右乘数使用独立副本，保持数值、系数和步幅。仅用于实验，不全局改所有调用。
+- 官方 API 表含 2 个可配对张量端口，直接用 screen.json 和原张量核验。rank 0、step 0，input.1 为 FP32 [9216,7168]，66,060,288 个元素逐位相同。output.0 全部不同，峰值 3.778×10²⁵ 对 5.746，余弦 −0.04510。错误输出仍全部有限。opt01 在第二步触发 TorchDynamo 重编译错误，alias01 只跑一步，均不作五步验收。
+- 单卡按真实 72 组、每组 128 行重放。两次只分离右乘数，都与训练修正版的输出逐位相同；原调用放大程度不稳定。每次用当轮实参独立算 FP64 参考，同址一次回放的相对 L2 从 0.00660 升至 1.988，分离后每轮均低于 0.0017。后续迭代已不是同一份输入。
+
+## 5. 关 Probe 回到原规模
+
+| 组别 | 第二步梯度范数 | 第五步 loss |
+|---|---:|---:|
+| off02，medium | NaN | 未打印 |
+| high02，highest | 8.343 | 9.859898 |
+| off03，恢复 medium | NaN | 未打印 |
+| aliasfull，medium 仅分离右乘数 | 8.343 | 9.859329 |
+| NV base02，medium | 8.342 | 9.859121 |
+
+只计 aliasfull 的命中：rank 0–3 每步各 5 次，五步 100 次；rank 4–7 为 0。另 20 次来自 alias01。比较 off03 和 aliasfull，第一次更新后只有第 0 层 in_proj.weight 的 8 份指纹不同。最高精度和单处干预相对 NV 的五步最大 loss 绝对差为 0.00150、0.00183。可临时使用经验证的 highest；性能、长期收敛和底层责任未定。升级后在原始 medium 下依次验证精确答案、真实输入重放及完整训练。
+
+12 月 30 日证据 SHA-256（仅供原档持有者核验）：
+
+- 逐步记录 steps.csv：`1ad5398ed8a64e849d2a10f41d958d6fdbc97097bd32018b72bcd3655d689281`
+- L0 关键行 boundary.csv：`631506bf3e6e87753d5ccbbf83805325a91f92140ac2281804254fb1980fa3df`
+- 分项替换 substitution.csv：`2e154feba7ae49c9e7f624663a51cf9f3574f4c625ebe933e7df70e077e89633`
+- 地址对照 views01.csv：`03b72e34d145b57f2096b4fc025b24a2d88413cbb66cf3fe4b09917f0a4d8d4a`
+- L1 官方表：`03e63ebcdde2dd7521e7308f4bf4bb20e241f29bd79bf4974812192602458bcf`
+- 张量与回放 proof.json：`f9fec605399684c2fc41abaadde10608c4d284f40975cb83b311b8c983a89711`
+- 干预记录 hits.csv：`5854c52e6321b8c9d8d09bca4ff5f4d99f30fa6da951183f1b9ba70704bf7a67`
+
+## 历史对照：12 月 28–29 日，非目标镜像
+
+前一批在另一镜像上测的是 high / medium 换档。四组 8 卡五步 loss 均有限，HCU 同端换档最大相对变化 0.02346%，NV 0.00489%；medium 跨端最大 0.01383%。1024 方阵五轮 NS 对 FP64 参考的峰值归一化误差，HCU 0.2402% → 1.1436%，NV 0.1406% → 0.8151%。这不是逐元素最大相对误差，更不是损失阈值。
+
+当时 L0 跨端表的首选候选在两档相似。比较 step 1 的 Mean 等统计，去掉 pseudo_query 后，medium 相对 high 新增 32 条差异记录，来自两个位置各重复 16 次。小更新可能不改变极值。用 `python scripts/check_ns_precision.py --shape 1024x1024 --device cuda` 复核二维精度差异；它没有复现逐头三维同址调用。旧数据不能证明新镜像正常，也不能从摘要和哈希差异断言底层机制。
 
 原档 SHA-256（仅供持有者校验）：
 

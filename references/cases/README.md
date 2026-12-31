@@ -12,8 +12,8 @@
 |---|---|---|
 | [REAL-001 · GLM-5.3-Flash 融合 Top-K 路由](real/glm53-flash-router.md) | NV/HCU 首步 loss 分离，MoE 输出放大，TopKRouter 相邻行重复 | 同输入独立重放、训练 A/B/A，定位到指定版本的融合前向接口 |
 | [REAL-002 · Kimi-K3 fused CE 的 torch.compile 大形状原地写回损坏](real/k3-fused-ce-compile.md) | HCU 首步 loss NaN、grad norm 约为 NV 的 270 倍，logits 有限、反向梯度有限但错 | 真实形状单测、关闭 torch.compile 单变量开关、NV 同形状对照 |
-| [REAL-003 · Kimi-K3 同 seed 初始权重跨平台不同](real/k3-weight-init-rng.md) | 首步起 loss 有 ~0.05 固定偏移（0.35%），grad norm 接近，参数统计不同 | 参数指纹、位级 RNG 单测、CPU 初始化后代理配置对齐验证 |
-| [REAL-004 · Kimi-K3 `--muon-fp32-matmul-prec medium` 的 bf16 Newton-Schulz 精度损失](real/k3-muon-medium-bf16-ns.md) | 换优化器精度开关后 NS 误差放大 ~5 倍、两端 NS 输出 md5 不同；前向/反向 compare 与 loss 差异很小 | fp64 参考的 NS 微测试、逐 step md5、step1 参数 Mean 差异、源码路径 |
+| [REAL-003 · Kimi-K3 同 seed 初始权重跨平台不同](real/k3-weight-init-rng.md) | 首步起 loss 有 ~0.05 固定偏移（0.35%），grad norm 接近，参数统计不同 | 参数指纹、位级 RNG 单测、4 卡代理和 8 卡 64K 原配置 5 步复核 |
+| [REAL-004 · Kimi-K3 首次 Muon 更新后梯度 NaN](real/k3-muon-medium-bf16-ns.md) | 首步接近、次步梯度 NaN，投影输入统计接近但权重异常，换精度后恢复 | 同端 A/B/A、分项替换、BF16 baddbmm 同址对照、L1 真实输入重放及五步回归；旧镜像另列 |
 
 ## 人工注入 · injected
 
@@ -49,7 +49,7 @@
 - **NaN loss 但各模块反向梯度有限、grad norm 异常放大**：查 loss/融合路径里对大张量做原地写回的编译算子（REAL-002）；用真实形状微复现，并做关闭 torch.compile 的单变量对照。
 - **统计 NormRelativeErr 为 0 但 Max/Min 不同**：bf16 张量的 Norm 在 dump 里按低精度存储，NormRelativeErr 会失真；改看 Max/Min/Mean diff 或 dtype=float32 的量。
 - **统计通过、loss 不同**：先比模型入口 labels（Case1），再比实际采用的 mask（Case11），最后比归约局部和与计数（Case13）。
-- **优化器内部精度（Muon Newton-Schulz）**：前向/反向统计与另一端一致、loss 只在第一次更新后才分开，或换 `--muon-fp32-matmul-prec` 后曲线变化时，查 REAL-004；`medium` 会让 emerging_optimizers 显式转 bf16 做 5 步 NS（日志 `Using BF16 I/O kernels for Newton-Schulz iteration.`），用 `scripts/check_ns_precision.py` 对 fp64 参考量化 NS 误差。
+- **首步正常、下一步反向 NaN 或更新后权重放大**：先排输入变化及首步局部梯度异常。权重在下一次读取前就异常，查上次更新或加载；有 Muon 分支证据才查 REAL-004。精度敏感与特定调用算错必须分开验证。
 - **前向差异很小**：先判断梯度在更新前是否已变（Case9），否则比较首次非零更新中的实际 LR 和参数增量（Case10）。
 
 引用时写明：**本轮观测 → 相似案例编号 → 关键不同点 → 最小反证实验 → 本轮结论或缺口**。脚本命令从 Skill 根目录执行，文件名是占位符。卡片中的命令用于复核方法，不能视为当时已自动执行的步骤。
